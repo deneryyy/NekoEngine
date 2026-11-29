@@ -1,4 +1,4 @@
-use crate::{gpu::context::AllocatedImage, resources::{data::{Clip, Skeleton, SkinData}, geometry_pool::PoolAlloc, pool::Handle}};
+use crate::{gpu::context::AllocatedImage, resources::{data::{AlphaMode, Clip, Skeleton, SkinData}, geometry_pool::PoolAlloc, pool::Handle}};
 
 pub struct Texture {
     pub image: AllocatedImage,
@@ -9,6 +9,7 @@ pub struct Material {
     pub name: String,
     pub base_color: Handle<Texture>,
     pub base_color_factor: [f32; 4],
+    pub alpha_mode: AlphaMode,
 }
 
 pub struct Mesh {

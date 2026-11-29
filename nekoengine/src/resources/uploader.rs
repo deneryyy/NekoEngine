@@ -175,6 +175,7 @@ impl Uploader {
             vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED,
             vk::ImageAspectFlags::COLOR,
             vk::SampleCountFlags::TYPE_1,
+            1,
         )?;
         unsafe {
             self.context.transition_image_layout(

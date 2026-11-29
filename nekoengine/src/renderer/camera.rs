@@ -29,6 +29,7 @@ pub struct RenderCamera {
     pub fov_y: f32,
     pub near: f32,
     pub far: f32,
+    pub aspect: f32,
 }
 
 const SENSIVITY: f32 = 0.1;
@@ -45,7 +46,7 @@ impl CameraController {
 }
 
 impl RenderCamera {
-    pub fn new(pos: glam::Vec3, up: glam::Vec3, yaw: f32, pitch: f32, roll: f32) -> Self {
+    pub fn new(pos: glam::Vec3, up: glam::Vec3, yaw: f32, pitch: f32, roll: f32, aspect: f32) -> Self {
         let front = glam::Vec3 {
             x: f32::cos(yaw.to_radians()) * f32::cos(pitch.to_radians()),
             y: f32::sin(pitch.to_radians()),
@@ -67,6 +68,7 @@ impl RenderCamera {
             fov_y: FOV,
             near: NEAR,
             far: FAR,
+            aspect,
         }
     }
 

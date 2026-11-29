@@ -24,6 +24,7 @@ parking_lot = "0.12.5"
 shaderc = "0.10.1"
 gltf = {version = "1.4.1", features = ["extras", "names", "import"]}
 bevy_ecs = "0.20.1"
+bevy_state = "0.20.1" 
 egui = "0.36.2"
 egui-ash-renderer = { version = "0.13.0", features = ["gpu-allocator"] }
 egui-winit = "0.36.2"

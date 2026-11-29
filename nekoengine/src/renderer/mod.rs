@@ -3,6 +3,7 @@ use std::sync::Arc;
 use anyhow::{Ok, Result};
 use bevy_ecs::{
     component::Component,
+    query::Has,
     resource::Resource,
     system::{Query, Res, ResMut, Single},
 };
@@ -12,7 +13,8 @@ use parking_lot::Mutex;
 use winit::window::Window;
 
 use crate::{
-    Assets, Time, add_pass, gpu::{
+    Assets, Time, WindowSize, add_pass,
+    gpu::{
         context::{AllocatedBuffer, RenderingContext},
         descriptor::{
             DescriptorAllocator, DescriptorLayoutBuilder, DescriptorWriter, PoolSizeRatio,
@@ -20,13 +22,26 @@ use crate::{
         profiler::GpuProfiler,
         staging::RingStagingBuffer,
         sync::FRAME_OVERLAP,
-    }, renderer::{
-        animation_data::{MAX_JOINTS, SkinDescriptors}, camera::{Camera, RenderCamera}, character_renderer::CharacterRenderer, egui_renderer::EguiRenderer, lighting::{
+    },
+    renderer::{
+        animation_data::{MAX_JOINTS, SkinDescriptors},
+        camera::{Camera, RenderCamera},
+        character_renderer::CharacterRenderer,
+        egui_renderer::EguiRenderer,
+        lighting::{
             CLUSTER_COUNT, CLUSTER_GRID, ClusterCuller, DirectionalLight, GpuDirectional, GpuLight,
             LightingParamsUniformBufferObject, MAX_LIGHTS, MAX_LIGHTS_PER_CLUSTER, PointLight,
             SpotLight,
-        }, post_processing::PostProcessing, render_graph::{ImageAccess, ImportState, RenderGraph}, shadow_renderer::ShadowRenderer, swapchain::Swapchain,
-    }, resources::{Resources, animation::Animator, pool::Handle, types::Model},
+        },
+        post_processing::PostProcessing,
+        render_graph::{ImageAccess, ImportState, RenderGraph},
+        shadow_renderer::{
+            CASCADE_COUNT, CASCADE_RES, GpuShadowView, MAX_SHADOW_VIEWS, MAX_SPOT_SHADOWS,
+            SPOT_RES, Shadow, ShadowRenderer, ShadowSettings, ShadowView, spot_fov,
+        },
+        swapchain::Swapchain,
+    },
+    resources::{Resources, animation::Animator, pool::Handle, types::Model},
 };
 use ash::vk::{self, CommandBufferUsageFlags};
 
@@ -62,6 +77,8 @@ pub struct RenderFrame {
     pub instances: Vec<RenderInstance>,
     pub joint_matrices: Vec<Mat4>,
     pub dir_light: Option<GpuDirectional>,
+    pub cascades: Vec<ShadowView>,
+    pub spot_shadows: Vec<ShadowView>,
     pub lights: Vec<GpuLight>,
 }
 
@@ -82,6 +99,7 @@ pub struct Frame {
     cluster_aabbs_buffer: AllocatedBuffer,
     lighting_params_uniform_buffer: AllocatedBuffer,
     lights_buffer: AllocatedBuffer,
+    shadow_view_buffer: AllocatedBuffer,
     joint_buffer: AllocatedBuffer,
     toon_params_uniform_buffer: AllocatedBuffer,
     global_uniform_buffer: AllocatedBuffer,
@@ -121,6 +139,7 @@ pub struct Renderer {
     shadow_renderer: ShadowRenderer,
     pub egui_renderer: EguiRenderer,
     character_renderer: CharacterRenderer,
+    shadow_sampler: vk::Sampler,
     gpu_profiler: GpuProfiler,
     lighting_set_layout: vk::DescriptorSetLayout,
     frame_set_layout: vk::DescriptorSetLayout,
@@ -135,6 +154,15 @@ pub struct Renderer {
     swapchain: Swapchain,
     resources: Arc<Mutex<Resources>>,
     context: Arc<RenderingContext>,
+}
+
+struct SpotCand {
+    score: f32,
+    light_idx: usize,
+    pos: glam::Vec3,
+    dir: glam::Vec3,
+    outer: f32,
+    range: f32,
 }
 
 impl Renderer {
@@ -165,12 +193,8 @@ impl Renderer {
                 per_set: 5.0,
             },
             PoolSizeRatio {
-                ty: vk::DescriptorType::SAMPLED_IMAGE,
-                per_set: 1.0,
-            },
-            PoolSizeRatio {
-                ty: vk::DescriptorType::STORAGE_IMAGE,
-                per_set: 1.0,
+                ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+                per_set: 2.0,
             },
         ]);
         let mut global_descriptor_allocator = DescriptorAllocator::new(
@@ -199,6 +223,13 @@ impl Renderer {
                 vk::DescriptorType::STORAGE_BUFFER,
                 1,
                 vk::ShaderStageFlags::VERTEX,
+                vk::DescriptorBindingFlags::empty(),
+            )
+            .binding(
+                3,
+                vk::DescriptorType::STORAGE_BUFFER,
+                1,
+                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
                 vk::DescriptorBindingFlags::empty(),
             );
         let frame_set_layout = frame_set_layout_builder.build(&context.device, false)?;
@@ -237,6 +268,20 @@ impl Renderer {
                 vk::DescriptorType::STORAGE_BUFFER,
                 1,
                 vk::ShaderStageFlags::COMPUTE | vk::ShaderStageFlags::FRAGMENT,
+                vk::DescriptorBindingFlags::empty(),
+            )
+            .binding(
+                5,
+                vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+                1,
+                vk::ShaderStageFlags::FRAGMENT,
+                vk::DescriptorBindingFlags::empty(),
+            )
+            .binding(
+                6,
+                vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+                1,
+                vk::ShaderStageFlags::FRAGMENT,
                 vk::DescriptorBindingFlags::empty(),
             );
         let lighting_set_layout = lighting_set_layout_builder.build(&context.device, false)?;
@@ -304,6 +349,15 @@ impl Renderer {
                     "Joint Buffer",
                     &mut allocator.lock(),
                     joint_buffer_size,
+                    vk::BufferUsageFlags::STORAGE_BUFFER,
+                    gpu_allocator::MemoryLocation::CpuToGpu,
+                )?;
+                let shadow_view_buffer_size =
+                    MAX_SHADOW_VIEWS as u64 * std::mem::size_of::<GpuShadowView>() as u64;
+                let shadow_view_buffer = context.create_buffer(
+                    "Shadow View Buffer",
+                    &mut allocator.lock(),
+                    shadow_view_buffer_size,
                     vk::BufferUsageFlags::STORAGE_BUFFER,
                     gpu_allocator::MemoryLocation::CpuToGpu,
                 )?;
@@ -381,6 +435,13 @@ impl Renderer {
                         0,
                         vk::WHOLE_SIZE,
                     )
+                    .buffer(
+                        3,
+                        vk::DescriptorType::STORAGE_BUFFER,
+                        shadow_view_buffer.buffer,
+                        0,
+                        vk::WHOLE_SIZE,
+                    )
                     .update(&context.device, frame_set);
 
                 DescriptorWriter::new()
@@ -428,6 +489,7 @@ impl Renderer {
                     cluster_aabbs_buffer,
                     lighting_params_uniform_buffer,
                     lights_buffer,
+                    shadow_view_buffer,
                     joint_buffer,
                     toon_params_uniform_buffer,
                     global_uniform_buffer,
@@ -453,6 +515,40 @@ impl Renderer {
                 skin_descriptors.skin_set_layout,
                 skin_descriptors.skin_set,
             )?;
+            let shadow_sampler = unsafe {
+                context.device.create_sampler(
+                    &vk::SamplerCreateInfo::default()
+                        .mag_filter(vk::Filter::LINEAR)
+                        .min_filter(vk::Filter::LINEAR)
+                        .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_BORDER)
+                        .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_BORDER)
+                        .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_BORDER)
+                        .border_color(vk::BorderColor::FLOAT_OPAQUE_WHITE) // outside the map = lit
+                        .compare_enable(true)
+                        .compare_op(vk::CompareOp::LESS_OR_EQUAL),
+                    None,
+                )?
+            };
+            for f in &frames {
+                DescriptorWriter::new()
+                    .image(
+                        5,
+                        0,
+                        vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+                        shadow_renderer.dir_shadow_map.image_view,
+                        shadow_sampler,
+                        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    )
+                    .image(
+                        6,
+                        0,
+                        vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+                        shadow_renderer.spot_shadow_map.image_view,
+                        shadow_sampler,
+                        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    )
+                    .update(&context.device, f.lighting_set);
+            }
 
             let cluster_culler = ClusterCuller::new(context.clone(), lighting_set_layout)?;
             let post_process = PostProcessing::new(context.clone(), &swapchain)?;
@@ -472,6 +568,7 @@ impl Renderer {
                     skin_descriptors.skin_set_layout,
                     skin_descriptors.skin_set,
                 )?,
+                shadow_sampler,
                 gpu_profiler: GpuProfiler::new(&context, FRAME_OVERLAP)?,
                 lighting_set_layout,
                 frame_set_layout,
@@ -541,7 +638,11 @@ impl Renderer {
         }
     }
 
-    pub fn extract_camera(q: Query<(&Camera, &Transform)>, mut out: ResMut<ExtractedFrame>) {
+    pub fn extract_camera(
+        q: Query<(&Camera, &Transform)>,
+        window_size: Res<WindowSize>,
+        mut out: ResMut<ExtractedFrame>,
+    ) {
         let _s = tracy_client::span!("extract_camera");
         for (cam, transform) in &q {
             let camera = &mut out.0.camera;
@@ -553,14 +654,16 @@ impl Renderer {
             camera.fov_y = cam.fov_y;
             camera.near = cam.near;
             camera.far = cam.far;
+            camera.aspect = window_size.width as f32 / window_size.height as f32;
             camera.update_camera_vectors();
         }
     }
 
     pub fn extract_lights(
         points: Query<(&GlobalTransform, &PointLight)>,
-        spots: Query<(&GlobalTransform, &SpotLight)>,
+        spots: Query<(&GlobalTransform, &SpotLight, Has<Shadow>)>,
         dir: Option<Single<(&GlobalTransform, &DirectionalLight)>>,
+        settings: Res<ShadowSettings>,
         mut out: ResMut<ExtractedFrame>,
     ) {
         let frame = &mut out.0;
@@ -584,19 +687,104 @@ impl Renderer {
                 spot_params: glam::Vec4::new(0.0, 0.0, -1.0, 0.0),
             });
         }
-        for (gt, l) in &spots {
+        let cam_pos = frame.camera.position;
+        let mut cands: Vec<SpotCand> = Vec::new();
+        for (gt, l, s) in &spots {
             if lights.len() >= lighting::MAX_LIGHTS {
                 break;
             }
             let dir = gt.0.transform_vector3(glam::Vec3::NEG_Z).normalize();
+            let pos = gt.0.w_axis.truncate();
+            if s {
+                cands.push(SpotCand {
+                    score: l.intensity * l.range / (1.0 + pos.distance_squared(cam_pos)),
+                    light_idx: lights.len(),
+                    pos,
+                    dir,
+                    outer: l.outer_angle,
+                    range: l.range,
+                });
+            }
             lights.push(GpuLight {
-                position_range: gt.0.w_axis.truncate().extend(l.range),
+                position_range: pos.extend(l.range),
                 color_intensity: l.color.extend(l.intensity),
                 direction_type: dir.extend(1.0),
                 spot_params: glam::Vec4::new(l.inner_angle.cos(), l.outer_angle.cos(), -1.0, 0.0),
             });
         }
+        cands.sort_by(|a, b| b.score.total_cmp(&a.score));
+        frame.spot_shadows.clear();
+        for (layer, c) in cands.iter().take(MAX_SPOT_SHADOWS).enumerate() {
+            lights[c.light_idx].spot_params.z = layer as f32;
+            let fov = spot_fov(c.outer);
+            frame.spot_shadows.push(ShadowView {
+                view_proj: shadow_renderer::spot_view_proj(c.pos, c.dir, c.outer, c.range),
+                layer: layer as u32,
+                params: glam::Vec4::new(
+                    settings.spot_depth_bias,
+                    settings.spot_normal_bias,
+                    c.range,
+                    2.0 * (fov * 0.5).tan() / SPOT_RES as f32,
+                ),
+            });
+        }
     }
+
+    pub fn extract_dir_shadows(
+        dir: Option<Single<(&GlobalTransform, &DirectionalLight)>>,
+        settings: Res<ShadowSettings>,
+        mut out: ResMut<ExtractedFrame>,
+    ) {
+        let frame = &mut out.0;
+        frame.cascades.clear();
+        let Some(dir) = dir else { return };
+
+        // direction the light TRAVELS (extract_lights stores the negation for the GPU)
+        let light_dir = dir.0.0.transform_vector3(glam::Vec3::NEG_Z).normalize();
+
+        let (view, fov_y, near, far, aspect) = {
+            let c = &frame.camera;
+            (
+                c.get_view_matrix(),
+                c.fov_y.to_radians(),
+                c.near,
+                settings.shadow_far.min(c.far),
+                c.aspect,
+            )
+        };
+
+        let splits = shadow_renderer::cascade_splits(near, far, 0.75);
+        let mut prev = near;
+        for (i, &split) in splits.iter().enumerate() {
+            let c = shadow_renderer::dir_cascade(
+                view,
+                fov_y,
+                aspect,
+                prev,
+                split,
+                light_dir,
+                CASCADE_RES,
+                settings.caster_range,
+            );
+
+            let texel_world = 2.0 * c.radius / CASCADE_RES as f32;
+            // ortho depth is linear: depth_range is the world distance covered by 0..1
+            let depth_bias = texel_world * settings.cascade_depth_bias / c.depth_range;
+
+            frame.cascades.push(ShadowView {
+                view_proj: c.view_proj,
+                layer: i as u32,
+                params: glam::Vec4::new(
+                    depth_bias,
+                    settings.cascade_normal_bias,
+                    split,
+                    texel_world,
+                ),
+            });
+            prev = split;
+        }
+    }
+
     pub fn advance_animators(
         mut q: Query<(&ModelInstance, &mut Animator)>,
         assets: Res<Assets>,
@@ -705,6 +893,34 @@ impl Renderer {
         }
     }
 
+    fn upload_shadow_views(frame: &Frame, render_frame: &RenderFrame) {
+        let _s = tracy_client::span!("upload shadow views");
+        unsafe {
+            let dst = {
+                let ptr = frame
+                    .shadow_view_buffer
+                    .allocation
+                    .mapped_ptr()
+                    .unwrap()
+                    .as_ptr() as *mut GpuShadowView;
+                std::slice::from_raw_parts_mut(ptr, MAX_SHADOW_VIEWS)
+            };
+
+            for (i, v) in render_frame.cascades.iter().take(CASCADE_COUNT).enumerate() {
+                dst[i] = GpuShadowView {
+                    view_proj: v.view_proj,
+                    params: v.params,
+                };
+            }
+            for v in render_frame.spot_shadows.iter().take(MAX_SPOT_SHADOWS) {
+                dst[CASCADE_COUNT + v.layer as usize] = GpuShadowView {
+                    view_proj: v.view_proj,
+                    params: v.params,
+                };
+            }
+        }
+    }
+
     pub fn render(&mut self, render_frame: &RenderFrame, dt: f32) -> Result<()> {
         unsafe {
             let frame_index = self.frame_number % FRAME_OVERLAP;
@@ -726,6 +942,7 @@ impl Renderer {
 
             Self::upload_joints(frame, render_frame);
             Self::upload_lights(frame, render_frame);
+            Self::upload_shadow_views(frame, render_frame);
 
             self.gpu_profiler
                 .collect(&self.context.device, frame_index)?;
@@ -767,9 +984,15 @@ impl Renderer {
             Self::upload_uniform_buffer(&render_frame, &self.swapchain, frame);
 
             let mut graph = RenderGraph::new();
-            let shadow_map = graph.import_image(
-                self.shadow_renderer.depth_map.image,
-                self.shadow_renderer.depth_map.image_view,
+            let dir_shadow_map = graph.import_image(
+                self.shadow_renderer.dir_shadow_map.image,
+                self.shadow_renderer.dir_shadow_map.image_view,
+                vk::ImageAspectFlags::DEPTH,
+                ImportState::previous_frame(),
+            );
+            let spot_shadow_map = graph.import_image(
+                self.shadow_renderer.spot_shadow_map.image,
+                self.shadow_renderer.spot_shadow_map.image_view,
                 vk::ImageAspectFlags::DEPTH,
                 ImportState::previous_frame(),
             );
@@ -811,7 +1034,10 @@ impl Renderer {
             add_pass!(
                 graph,
                 "shadows",
-                |b| b.use_image(shadow_map, ImageAccess::DepthAttachmentWrite),
+                |b| {
+                    b.use_image(dir_shadow_map, ImageAccess::DepthAttachmentWrite);
+                    b.use_image(spot_shadow_map, ImageAccess::DepthAttachmentWrite);
+                },
                 |ctx| {
                     shadow_renderer.record_commands(frame, render_frame);
                 }
@@ -831,12 +1057,13 @@ impl Renderer {
                 graph,
                 "characters",
                 |b| {
-                    b.use_image(shadow_map, ImageAccess::FragmentSampled);
+                    b.use_image(dir_shadow_map, ImageAccess::FragmentSampled);
+                    b.use_image(spot_shadow_map, ImageAccess::FragmentSampled);
                     b.use_image(msaa_color, ImageAccess::ColorAttachmentWrite);
                     b.use_image(depth, ImageAccess::DepthAttachmentWrite);
                 },
                 |ctx| {
-                    self.character_renderer.record_commands(
+                    character_renderer.record_commands(
                         frame,
                         &self.swapchain,
                         self.texture_descriptors,
@@ -862,10 +1089,11 @@ impl Renderer {
                 "egui",
                 |b| b.use_image(resolve, ImageAccess::ColorAttachmentWrite),
                 |ctx| {
-                    self.egui_renderer
+                    egui_renderer
                         .record_commands(
-                            &self.swapchain,
-                            frame,
+                            ctx.images[0].view,
+                            ctx.cmd,
+                            ctx.cmd_pool,
                             extent,
                             self.context.queues[self.context.queue_families.graphics as usize],
                         )
@@ -903,11 +1131,10 @@ impl Renderer {
             graph.execute(
                 &self.context.device,
                 frame.command_buffer,
+                frame.command_pool,
                 &mut self.gpu_profiler,
                 frame_index,
             );
-
-            // execute a copy from the resolve image into the swapchain
 
             self.context
                 .device
@@ -978,6 +1205,8 @@ impl Drop for Renderer {
                 self.context
                     .destroy_buffer(&mut self.allocator.lock(), &mut frame.global_uniform_buffer);
                 self.context
+                    .destroy_buffer(&mut self.allocator.lock(), &mut frame.shadow_view_buffer);
+                self.context
                     .destroy_buffer(&mut self.allocator.lock(), &mut frame.lights_buffer);
                 self.context
                     .destroy_buffer(&mut self.allocator.lock(), &mut frame.cluster_aabbs_buffer);
@@ -992,6 +1221,9 @@ impl Drop for Renderer {
                     &mut frame.lighting_params_uniform_buffer,
                 );
             });
+            self.context
+                .device
+                .destroy_sampler(self.shadow_sampler, None);
             self.context
                 .device
                 .destroy_descriptor_set_layout(self.frame_set_layout, None);

@@ -101,16 +101,17 @@ impl EguiRenderer {
 
     pub fn record_commands(
         &mut self,
-        swapchain: &Swapchain,
-        frame: &Frame,
+        resolve_image_view: vk::ImageView,
+        command_buffer: vk::CommandBuffer,
+        command_pool: vk::CommandPool,
         extent: vk::Extent2D,
         queue: vk::Queue,
     ) -> Result<()> {
         let _main = tracy_client::span!("egui renderer record commands");
 
         self.context.begin_rendering(
-            frame.command_buffer,
-            Some(swapchain.resolve_image.image_view),
+            command_buffer,
+            Some(resolve_image_view),
             None,
             vk::ClearColorValue {
                 float32: [0.0, 0.0, 0.0, 1.0],
@@ -122,7 +123,7 @@ impl EguiRenderer {
 
         unsafe {
             self.context.device.cmd_set_viewport(
-                frame.command_buffer,
+                command_buffer,
                 0,
                 &[vk::Viewport::default()
                     .width(extent.width as f32)
@@ -132,7 +133,7 @@ impl EguiRenderer {
             );
 
             self.context.device.cmd_set_scissor(
-                frame.command_buffer,
+                command_buffer,
                 0,
                 &[vk::Rect2D::default().extent(extent)],
             );
@@ -246,7 +247,7 @@ impl EguiRenderer {
             for (id, deltas) in textures_delta.set.drain() {
                 for delta in deltas {
                     self.renderer
-                        .set_texture(queue, frame.command_pool, id, &delta)?;
+                        .set_texture(queue, command_pool, id, &delta)?;
                 }
             }
         }
@@ -263,7 +264,7 @@ impl EguiRenderer {
         {
             let _s = tracy_client::span!("egui cmd_draw");
             self.renderer.cmd_draw(
-                frame.command_buffer,
+                command_buffer,
                 extent,
                 pixels_per_point,
                 &clipped_primitives,
@@ -271,7 +272,7 @@ impl EguiRenderer {
         }
 
         unsafe {
-            self.context.device.cmd_end_rendering(frame.command_buffer);
+            self.context.device.cmd_end_rendering(command_buffer);
         }
 
         Ok(())

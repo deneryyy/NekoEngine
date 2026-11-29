@@ -1,7 +1,7 @@
 use ash::vk;
 use tracy_client::SpanLocation;
 
-use crate::gpu::profiler::{GpuProfiler, GpuZone};
+use crate::gpu::profiler::GpuProfiler;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ImageAccess {
@@ -130,9 +130,10 @@ impl BufferAccess {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ImageId(u32);
 
-struct ImageResource {
-    image: vk::Image,
-    view: vk::ImageView,
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ImageResource {
+    pub image: vk::Image,
+    pub view: vk::ImageView,
     aspect: vk::ImageAspectFlags,
     // tracked while compiling
     layout: vk::ImageLayout,
@@ -169,7 +170,11 @@ impl ImportState {
     }
 
     pub fn acquired(wait_stage: vk::PipelineStageFlags2) -> Self {
-        Self { layout: vk::ImageLayout::UNDEFINED, stage: wait_stage, access: vk::AccessFlags2::NONE }
+        Self {
+            layout: vk::ImageLayout::UNDEFINED,
+            stage: wait_stage,
+            access: vk::AccessFlags2::NONE,
+        }
     }
 }
 
@@ -181,7 +186,8 @@ pub struct RenderGraph<'a> {
 pub struct PassContext<'a> {
     pub device: &'a ash::Device,
     pub cmd: vk::CommandBuffer,
-    // plus a way to resolve ImageId -> view/image (a &[ImageResource] works)
+    pub cmd_pool: vk::CommandPool,
+    pub images: &'a [ImageResource],
 }
 
 impl<'a> RenderGraph<'a> {
@@ -232,6 +238,7 @@ impl<'a> RenderGraph<'a> {
         mut self,
         device: &ash::Device,
         cmd: vk::CommandBuffer,
+        cmd_pool: vk::CommandPool,
         profiler: &mut GpuProfiler,
         frame_index: usize,
     ) {
@@ -292,7 +299,17 @@ impl<'a> RenderGraph<'a> {
                 }
             }
 
-            let ctx = PassContext { device, cmd };
+            let mut image_resources = Vec::new();
+            for u in &pass.images {
+                image_resources.push(self.images[u.id.0 as usize]);
+            }
+
+            let ctx = PassContext {
+                device,
+                cmd,
+                cmd_pool,
+                images: &image_resources,
+            };
             (pass.exec)(&ctx);
 
             profiler.end_zone(device, cmd, frame_index, z);

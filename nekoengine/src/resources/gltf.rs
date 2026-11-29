@@ -1,11 +1,10 @@
 use crate::resources::data::{
-    Channel, Clip, Interp, MaterialData, MeshData, ModelData, ModelVertex, PathKind, Skeleton,
-    SkinData, SkinVertex, TextureData, Trs,
+    self, Channel, Clip, Interp, MaterialData, MeshData, ModelData, ModelVertex, PathKind, Skeleton, SkinData, SkinVertex, TextureData, Trs,
 };
 
 use anyhow::{Context, Result, bail};
 use glam::{Mat4, Quat, Vec3, Vec4};
-use gltf::image::Format;
+use gltf::{image::Format, material::AlphaMode};
 use tracing::warn;
 
 pub fn load_model_glb(name: &str, bytes: &[u8]) -> Result<ModelData> {
@@ -35,6 +34,11 @@ pub fn load_model_glb(name: &str, bytes: &[u8]) -> Result<ModelData> {
                 .base_color_texture()
                 .map(|t| t.texture().source().index()),
             base_color_factor: pbr.base_color_factor(),
+            alpha_mode: match material.alpha_mode() {
+                AlphaMode::Opaque => data::AlphaMode::Opaque,
+                AlphaMode::Mask => data::AlphaMode::Mask,
+                AlphaMode::Blend => data::AlphaMode::Blend,
+            },
         });
     }
 

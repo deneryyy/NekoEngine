@@ -9,6 +9,7 @@ layout( push_constant ) uniform constants
     uint skinPage;
 	int skinDelta;
 	uint jointOffset;
+    uint viewIndex;
 } pc;
 
 layout(set = 0, binding = 0) uniform UniformBufferObject {
@@ -18,6 +19,13 @@ layout(set = 0, binding = 0) uniform UniformBufferObject {
 } ubo;
 
 layout(std430, set = 0, binding = 2) readonly buffer Joints { mat4 joints[]; };
+
+struct ShadowView {
+    mat4 viewProj;
+    vec4 params;
+};
+
+layout(std430, set = 0, binding = 3) readonly buffer ShadowViews { ShadowView shadowViews[]; };
 
 struct SkinVertex {
 	uvec4 joints;
@@ -37,5 +45,5 @@ void main() {
         pos = m * pos;
     }
 
-    gl_Position = ubo.proj * ubo.view * pos;
+    gl_Position = shadowViews[pc.viewIndex].viewProj * pc.model * pos;
 }

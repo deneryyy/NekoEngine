@@ -11,10 +11,14 @@ pub struct TextureData {
     pub srgb: bool,
 }
 
+#[derive(PartialEq, Eq)]
+pub enum AlphaMode { Opaque, Mask, Blend }
+
 pub struct MaterialData {
     pub name: String,
     pub base_color_image: Option<usize>,
     pub base_color_factor: [f32; 4],
+    pub alpha_mode: AlphaMode,
 }
 
 #[repr(C)]

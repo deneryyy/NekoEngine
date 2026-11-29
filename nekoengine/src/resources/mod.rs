@@ -7,7 +7,7 @@ use parking_lot::Mutex;
 
 use crate::gpu::context::RenderingContext;
 use crate::resources::bindless_textures::BindlessTextures;
-use crate::resources::data::{MaterialData, MeshData, ModelData, TextureData};
+use crate::resources::data::{AlphaMode, MaterialData, MeshData, ModelData, TextureData};
 use crate::resources::geometry_pool::{GeometryPool, PoolKind};
 use crate::resources::pool::{Handle, Pool};
 use crate::resources::types::{Material, Mesh, Model, Texture};
@@ -73,6 +73,7 @@ impl Resources {
             name: "default".into(),
             base_color: self.white_texture.unwrap(),
             base_color_factor: [1.0; 4],
+            alpha_mode: AlphaMode::Opaque,
         }));
         Ok(())
     }
@@ -104,6 +105,7 @@ impl Resources {
             name: data.name,
             base_color,
             base_color_factor: data.base_color_factor,
+            alpha_mode: data.alpha_mode,
         }))
     }
 

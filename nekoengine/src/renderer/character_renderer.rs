@@ -83,10 +83,6 @@ impl CharacterRenderer {
         };
         let bda_character_shader =
             include_str!(concat!(env!("OUT_DIR"), "/res/shaders/character.vert"));
-        let legacy_character_shader = include_str!(concat!(
-            env!("OUT_DIR"),
-            "/res/shaders/character_legacy.vert"
-        ));
 
         let character_shader = resources::load_shader_module(
             bda_character_shader,
@@ -114,6 +110,8 @@ impl CharacterRenderer {
             Default::default(),
             vk::PipelineVertexInputStateCreateInfo::default(),
             context.msaa_samples.0,
+            vk::CullModeFlags::BACK,
+            false,
         )?;
 
         unsafe {

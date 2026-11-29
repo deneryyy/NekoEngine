@@ -7,16 +7,13 @@ use bevy_ecs::{
 
 use glam::Vec3;
 use nekoengine::{
-    Assets, EngineSet, Input, Plugin, Time,
-    renderer::{
+    Assets, EngineSet, Input, Plugin, Time, renderer::{
         GlobalTransform, ModelInstance, Transform, Visibility,
         camera::{Camera, CameraController},
         lighting::{DirectionalLight, PointLight, SpotLight},
-    },
-    resources::{
-        animation::Animator,
-        data::{MaterialData, TextureData},
-        gltf,
+        shadow_renderer::Shadow,
+    }, resources::{
+        animation::Animator, data::{AlphaMode, MaterialData, TextureData}, gltf, 
     },
 };
 use winit::keyboard::KeyCode;
@@ -47,9 +44,14 @@ pub fn spawn_world(mut commands: Commands, assets: Res<Assets>) -> Result<()> {
         "plane",
         include_bytes!(concat!(env!("OUT_DIR"), "/res/models/plane.glb")),
     )?;
+    let subway_data = gltf::load_model_glb(
+        "subway",
+        include_bytes!(concat!(env!("OUT_DIR"), "/res/models/subway.glb")),
+    )?;
     let annie_model_handle;
     let chito_model_handle;
     let plane_model_handle;
+    let subway_model_handle;
     {
         let mut res = resources.lock();
         let missing_texture = res.upload_texture(TextureData::decode(
@@ -61,6 +63,7 @@ pub fn spawn_world(mut commands: Commands, assets: Res<Assets>) -> Result<()> {
                 name: "missing".to_string(),
                 base_color_image: Some(0),
                 base_color_factor: [1.0; 4],
+                alpha_mode: AlphaMode::Opaque,
             },
             &[missing_texture],
             missing_texture,
@@ -68,6 +71,7 @@ pub fn spawn_world(mut commands: Commands, assets: Res<Assets>) -> Result<()> {
         annie_model_handle = res.upload_model(annie_data, missing_texture, missing_material)?;
         chito_model_handle = res.upload_model(chito_data, missing_texture, missing_material)?;
         plane_model_handle = res.upload_model(plane_data, missing_texture, missing_material)?;
+        subway_model_handle = res.upload_model(subway_data, missing_texture, missing_material)?;
 
         let annie_model = res.models.get(annie_model_handle).unwrap();
         let mut e_annie = commands.spawn((
@@ -95,8 +99,16 @@ pub fn spawn_world(mut commands: Commands, assets: Res<Assets>) -> Result<()> {
             ModelInstance(plane_model_handle),
             GlobalTransform(glam::Mat4::IDENTITY),
         ));
+        commands.spawn((
+            Visibility(true),
+            ModelInstance(subway_model_handle),
+            GlobalTransform(glam::Mat4::from_translation(glam::Vec3::new(
+                60.0, 0.0, 60.0,
+            ))),
+        ));
     }
 
+    /*
     for x in -10..10 {
         for z in -10..10 {
             commands.spawn((
@@ -106,21 +118,27 @@ pub fn spawn_world(mut commands: Commands, assets: Res<Assets>) -> Result<()> {
                     range: 3.0,
                 },
                 GlobalTransform(glam::Mat4::from_translation(glam::Vec3::new(
-                    (x * 5) as f32, 1.0, (z * 5) as f32,
+                    (x * 5) as f32,
+                    1.0,
+                    (z * 5) as f32,
                 ))),
             ));
         }
     }
+    */
 
-    /*
     commands.spawn((
         DirectionalLight {
             color: Vec3::new(1.0, 1.0, 1.0),
-            intensity: 0.8,
+            intensity: 0.4,
         },
-        GlobalTransform(glam::Mat4::from_rotation_x(15_f32.to_radians())),
+        GlobalTransform(glam::Mat4::from_euler(
+            glam::EulerRot::YXZ,
+            30_f32.to_radians(), 
+            -50_f32.to_radians(),
+            0.0,
+        )),
     ));
-    */
 
     commands.spawn((
         Camera {
@@ -142,9 +160,10 @@ pub fn spawn_world(mut commands: Commands, assets: Res<Assets>) -> Result<()> {
             color: glam::Vec3::new(1.0, 1.0, 1.0),
             intensity: 0.8,
             inner_angle: 5.0_f32.to_radians(),
-            outer_angle: 10.0_f32.to_radians(),
+            outer_angle: 20.0_f32.to_radians(),
             range: 50.0,
         },
+        Shadow,
         GlobalTransform(glam::Mat4::IDENTITY),
     ));
     Ok(())
@@ -164,7 +183,7 @@ pub fn player_controller(
     time: Res<Time>,
 ) {
     let im = &input.input;
-    for (mut ctl, mut tf, mut gt, spotlight) in &mut q {
+    for (mut ctl, mut tf, mut gt, _spotlight) in &mut q {
         let (dx, dy) = {
             let l = im.mouse_look_delta.read();
             (l.0, l.1)
@@ -203,6 +222,6 @@ pub fn player_controller(
             ctl.roll.to_radians(),
         );
         let spot_rot = glam::Quat::from_rotation_arc(glam::Vec3::NEG_Z, front);
-        gt.0 = glam::Mat4::from_rotation_translation(spot_rot, tf.translation);
+        gt.0 = glam::Mat4::from_rotation_translation(spot_rot, tf.translation + front * 5.0);
     }
 }

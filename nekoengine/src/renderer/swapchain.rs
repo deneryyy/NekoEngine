@@ -196,8 +196,11 @@ impl Swapchain {
             for image in &self.images {
                 self.image_views.push(self.context.create_image_view(
                     *image,
+                    vk::ImageViewType::TYPE_2D,
                     self.format,
                     vk::ImageAspectFlags::COLOR,
+                    0,
+                    1,
                 )?);
             }
 
@@ -230,6 +233,7 @@ impl Swapchain {
             vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
             vk::ImageAspectFlags::DEPTH,
             context.msaa_samples.0,
+            1,
         )
     }
 
@@ -248,6 +252,7 @@ impl Swapchain {
                 | vk::ImageUsageFlags::COLOR_ATTACHMENT,
             vk::ImageAspectFlags::COLOR,
             vk::SampleCountFlags::TYPE_1,
+            1
         )
     }
 
@@ -266,6 +271,7 @@ impl Swapchain {
                 | vk::ImageUsageFlags::COLOR_ATTACHMENT,
             vk::ImageAspectFlags::COLOR,
             context.msaa_samples.0,
+            1
         )
     }
 

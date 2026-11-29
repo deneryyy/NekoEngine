@@ -25,6 +25,7 @@ use crate::{
         ExtractedFrame, GlobalTransform, ModelInstance, RenderFrame, Renderer,
         ToonParamsUniformBufferObject, Transform, Visibility,
         camera::{Camera, CameraController, RenderCamera},
+        shadow_renderer::ShadowSettings,
     },
     resources::{
         Resources,
@@ -249,6 +250,7 @@ impl Engine {
             225.0,
             -37.0,
             0.0,
+            window_config.size.0 as f32 / window_config.size.1 as f32,
         );
         app.insert_resource(Time { dt: 0.0 })
             .insert_resource(Assets {
@@ -256,6 +258,18 @@ impl Engine {
             })
             .insert_resource(Input {
                 input: input_manager.clone(),
+            })
+            .insert_resource(WindowSize {
+                width: window_config.size.0,
+                height: window_config.size.1,
+            })
+            .insert_resource(ShadowSettings {
+                shadow_far: 50.0,
+                caster_range: 60.0,
+                cascade_depth_bias: 1.5,
+                cascade_normal_bias: 1.0,
+                spot_depth_bias: 3.0,
+                spot_normal_bias: 5.0,
             })
             .insert_resource(ExtractedFrame(render_frame));
         app.update
@@ -266,6 +280,7 @@ impl Engine {
             (
                 Renderer::extract_camera,
                 Renderer::extract_lights,
+                Renderer::extract_dir_shadows,
                 Renderer::extract_instances,
             )
                 .in_set(EngineSet::Extract),
@@ -352,7 +367,10 @@ impl Engine {
             WindowEvent::CloseRequested => {
                 event_loop.exit();
             }
-            WindowEvent::Resized(_) => {
+            WindowEvent::Resized(size) => {
+                let mut res = self.app.world.resource_mut::<WindowSize>();
+                res.width = size.width;
+                res.height = size.height;
                 self.renderer.resize().unwrap();
             }
             WindowEvent::ScaleFactorChanged { .. } => {
@@ -416,4 +434,10 @@ pub struct Assets {
 #[derive(Resource)]
 pub struct Time {
     pub dt: f32,
+}
+
+#[derive(Resource)]
+pub struct WindowSize {
+    pub width: u32,
+    pub height: u32,
 }

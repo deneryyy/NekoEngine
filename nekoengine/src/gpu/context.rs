@@ -424,6 +424,7 @@ impl RenderingContext {
         usage: vk::ImageUsageFlags,
         aspect_flags: vk::ImageAspectFlags,
         samples: vk::SampleCountFlags,
+        array_layers: u32,
     ) -> Result<AllocatedImage> {
         let image_handle = unsafe {
             self.device.create_image(
@@ -432,7 +433,7 @@ impl RenderingContext {
                     .format(format)
                     .extent(extent)
                     .mip_levels(1)
-                    .array_layers(1)
+                    .array_layers(array_layers)
                     .samples(samples)
                     .tiling(vk::ImageTiling::OPTIMAL)
                     .usage(usage)
@@ -457,7 +458,13 @@ impl RenderingContext {
                 .bind_image_memory(image_handle, allocation.memory(), allocation.offset())?
         };
 
-        let image_view = self.create_image_view(image_handle, format, aspect_flags)?;
+        let ty = if array_layers > 1 {
+            vk::ImageViewType::TYPE_2D_ARRAY
+        } else {
+            vk::ImageViewType::TYPE_2D
+        };
+        let image_view =
+            self.create_image_view(image_handle, ty, format, aspect_flags, 0, array_layers)?;
 
         Ok(AllocatedImage {
             image: image_handle,
@@ -471,14 +478,17 @@ impl RenderingContext {
     pub fn create_image_view(
         &self,
         image: vk::Image,
+        ty: vk::ImageViewType,
         format: vk::Format,
         aspect_flags: vk::ImageAspectFlags,
+        base_array_layer: u32,
+        layer_count: u32,
     ) -> Result<vk::ImageView> {
         let image_view = unsafe {
             self.device.create_image_view(
                 &vk::ImageViewCreateInfo::default()
                     .image(image)
-                    .view_type(vk::ImageViewType::TYPE_2D)
+                    .view_type(ty)
                     .format(format)
                     .components(vk::ComponentMapping::default())
                     .subresource_range(
@@ -486,8 +496,8 @@ impl RenderingContext {
                             .aspect_mask(aspect_flags)
                             .base_mip_level(0)
                             .level_count(1)
-                            .base_array_layer(0)
-                            .layer_count(1),
+                            .base_array_layer(base_array_layer)
+                            .layer_count(layer_count),
                     ),
                 None,
             )
@@ -597,10 +607,25 @@ impl RenderingContext {
         pipeline_cache: vk::PipelineCache,
         vertex_input_state: vk::PipelineVertexInputStateCreateInfo<'a>,
         samples: vk::SampleCountFlags,
+        cull_mode: vk::CullModeFlags,
+        depth_bias: bool,
     ) -> Result<vk::Pipeline> {
         let entry_point = std::ffi::CString::new("main")?;
 
         unsafe {
+            let blend_attachments: Vec<_> = draw_image_format
+                .map(|_| {
+                    vk::PipelineColorBlendAttachmentState::default()
+                        .color_write_mask(vk::ColorComponentFlags::RGBA)
+                        .blend_enable(false)
+                })
+                .into_iter()
+                .collect();
+
+            let mut dynamic = vec![vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+            if depth_bias {
+                dynamic.push(vk::DynamicState::DEPTH_BIAS);
+            }
             Ok(self
                 .device
                 .create_graphics_pipelines(
@@ -632,8 +657,9 @@ impl RenderingContext {
                         .rasterization_state(
                             &vk::PipelineRasterizationStateCreateInfo::default()
                                 .polygon_mode(vk::PolygonMode::FILL)
-                                .cull_mode(vk::CullModeFlags::BACK)
+                                .cull_mode(cull_mode)
                                 .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
+                                .depth_bias_enable(depth_bias)
                                 .line_width(1.0),
                         )
                         .multisample_state(
@@ -641,17 +667,11 @@ impl RenderingContext {
                                 .rasterization_samples(samples),
                         )
                         .color_blend_state(
-                            &vk::PipelineColorBlendStateCreateInfo::default().attachments(&[
-                                vk::PipelineColorBlendAttachmentState::default()
-                                    .color_write_mask(vk::ColorComponentFlags::RGBA)
-                                    .blend_enable(false),
-                            ]),
+                            &vk::PipelineColorBlendStateCreateInfo::default()
+                                .attachments(&blend_attachments),
                         )
                         .dynamic_state(
-                            &vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&[
-                                vk::DynamicState::VIEWPORT,
-                                vk::DynamicState::SCISSOR,
-                            ]),
+                            &vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic),
                         )
                         .layout(pipeline_layout)
                         .depth_stencil_state(
