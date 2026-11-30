@@ -4,7 +4,6 @@ use anyhow::Result;
 use ash::vk;
 use bevy_ecs::component::Component;
 use glam::{Mat4, UVec3, UVec4, Vec2, Vec3, Vec4};
-use shaderc::ShaderKind;
 
 use crate::{gpu::context::RenderingContext, renderer::Frame, resources};
 
@@ -48,15 +47,17 @@ impl ClusterCuller {
         lighting_set_layout: vk::DescriptorSetLayout,
     ) -> Result<Self> {
         let cluster_build_shader = resources::load_shader_module(
-            include_str!(concat!(env!("OUT_DIR"), "/res/shaders/cluster_build.comp")),
-            "cluster_build.comp",
-            ShaderKind::Compute,
+            include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/res/compiled_shaders/cluster_build.comp.spv"
+            )),
             &context.device,
         )?;
         let light_cull_shader = resources::load_shader_module(
-            include_str!(concat!(env!("OUT_DIR"), "/res/shaders/light_cull.comp")),
-            "light_cull.comp",
-            ShaderKind::Compute,
+            include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/res/compiled_shaders/light_cull.comp.spv"
+            )),
             &context.device,
         )?;
 

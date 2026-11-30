@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use ash::vk;
-use shaderc::ShaderKind;
 
 use crate::{
     gpu::{
@@ -86,9 +85,10 @@ impl PostProcessing {
             .update(&context.device, post_process_set);
 
         let post_process_shader = resources::load_shader_module(
-            include_str!(concat!(env!("OUT_DIR"), "/res/shaders/post_process.comp")),
-            "post_process.comp",
-            ShaderKind::Compute,
+            include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/res/compiled_shaders/post_process.comp.spv"
+            )),
             &context.device,
         )?;
 

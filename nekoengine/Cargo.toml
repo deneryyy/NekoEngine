@@ -17,7 +17,6 @@ image = { workspace = true }
 rayon = { workspace = true }
 crossbeam-channel = { workspace = true }
 parking_lot = { workspace = true }
-shaderc = { workspace = true }
 gltf = { workspace = true }
 bevy_ecs = { workspace = true }
 egui = { workspace = true }
@@ -31,3 +30,4 @@ tracing-tracy = { workspace = true }
 anyhow = { workspace = true }
 fs_extra = { workspace = true }
 glob = { workspace = true }
+shaderc = { workspace = true }

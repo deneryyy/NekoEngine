@@ -264,7 +264,7 @@ impl Engine {
                 height: window_config.size.1,
             })
             .insert_resource(ShadowSettings {
-                shadow_far: 50.0,
+                shadow_far: 200.0,
                 caster_range: 60.0,
                 cascade_depth_bias: 1.5,
                 cascade_normal_bias: 1.0,

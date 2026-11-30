@@ -4,11 +4,12 @@ use bevy_ecs::{component::Component, resource::Resource};
 use glam::{Mat4, Vec3, Vec4};
 use gpu_allocator::vulkan::Allocator;
 use parking_lot::Mutex;
-use shaderc::ShaderKind;
 use std::sync::Arc;
 
 use crate::{
-    gpu::context::{AllocatedImage, RenderingContext}, renderer::{Frame, RenderFrame}, resources::{self, Resources, data::{AlphaMode, ModelVertex}, geometry_pool::GeometryPool},
+    gpu::context::{AllocatedImage, RenderingContext},
+    renderer::{Frame, RenderFrame},
+    resources::{self, Resources, data::ModelVertex, geometry_pool::GeometryPool},
 };
 
 pub const CASCADE_COUNT: usize = 4;
@@ -154,16 +155,18 @@ impl ShadowRenderer {
         };
 
         let vertex_shader = resources::load_shader_module(
-            include_str!(concat!(env!("OUT_DIR"), "/res/shaders/shadow_map.vert")),
-            "shadow_map.vert",
-            ShaderKind::Vertex,
+            include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/res/compiled_shaders/shadow_map.vert.spv"
+            )),
             &context.device,
         )?;
 
         let fragment_shader = resources::load_shader_module(
-            include_str!(concat!(env!("OUT_DIR"), "/res/shaders/shadow_map.frag")),
-            "shadow_map.frag",
-            ShaderKind::Fragment,
+            include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/res/compiled_shaders/shadow_map.frag.spv"
+            )),
             &context.device,
         )?;
 

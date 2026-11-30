@@ -4,7 +4,6 @@ use anyhow::Result;
 use ash::vk;
 use gpu_allocator::vulkan::Allocator;
 use parking_lot::Mutex;
-use shaderc::ShaderKind;
 
 use crate::{
     gpu::context::RenderingContext,
@@ -81,20 +80,14 @@ impl CharacterRenderer {
                 None,
             )?
         };
-        let bda_character_shader =
-            include_str!(concat!(env!("OUT_DIR"), "/res/shaders/character.vert"));
 
         let character_shader = resources::load_shader_module(
-            bda_character_shader,
-            "character.vert",
-            ShaderKind::Vertex,
+            include_bytes!(concat!(env!("OUT_DIR"), "/res/compiled_shaders/character.vert.spv")),
             &context.device,
         )?;
 
         let fragment_shader = resources::load_shader_module(
-            include_str!(concat!(env!("OUT_DIR"), "/res/shaders/character.frag")),
-            "character.frag",
-            ShaderKind::Fragment,
+            include_bytes!(concat!(env!("OUT_DIR"), "/res/compiled_shaders/character.frag.spv")),
             &context.device,
         )?;
 
