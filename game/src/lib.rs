@@ -7,13 +7,17 @@ use bevy_ecs::{
 
 use glam::Vec3;
 use nekoengine::{
-    Assets, EngineSet, Input, Plugin, Time, renderer::{
+    Assets, EngineSet, Input, Plugin, Time,
+    renderer::{
         GlobalTransform, ModelInstance, Transform, Visibility,
         camera::{Camera, CameraController},
         lighting::{DirectionalLight, PointLight, SpotLight},
         shadow_renderer::Shadow,
-    }, resources::{
-        animation::Animator, data::{AlphaMode, MaterialData, TextureData}, gltf, 
+    },
+    resources::{
+        animation::Animator,
+        data::{AlphaMode, MaterialData, TextureData},
+        gltf,
     },
 };
 use winit::keyboard::KeyCode;
@@ -134,7 +138,7 @@ pub fn spawn_world(mut commands: Commands, assets: Res<Assets>) -> Result<()> {
         },
         GlobalTransform(glam::Mat4::from_euler(
             glam::EulerRot::YXZ,
-            30_f32.to_radians(), 
+            30_f32.to_radians(),
             -50_f32.to_radians(),
             0.0,
         )),
@@ -222,6 +226,9 @@ pub fn player_controller(
             ctl.roll.to_radians(),
         );
         let spot_rot = glam::Quat::from_rotation_arc(glam::Vec3::NEG_Z, front);
-        gt.0 = glam::Mat4::from_rotation_translation(spot_rot, tf.translation + front * 5.0);
+        gt.0 = glam::Mat4::from_rotation_translation(
+            spot_rot,
+            tf.translation + front * 2.0,
+        );
     }
 }

@@ -481,7 +481,7 @@ pub fn spot_view_proj(pos: Vec3, dir: Vec3, outer_angle: f32, range: f32) -> Mat
     // outer_angle is a half-angle, so fov = 2x it, plus slack for PCF taps
     let fov = spot_fov(outer_angle);
     let mut proj = Mat4::perspective_rh(fov, 1.0, SPOT_NEAR, range);
-    proj.y_axis.y *= -1.0; // same flip as your camera; harmless as long as sampling uses the same matrix
+    proj.y_axis.y *= -1.0;
     proj * view
 }
 

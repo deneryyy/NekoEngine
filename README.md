@@ -1,6 +1,8 @@
 # NekoEngine
 A minimalistic game engine built in rust for stylized rendering with Vulkan backend.
 
+![nekoengine](./github/nekoengine.gif)
+
 ## Graphics Features
 - [x] GLTF loading
 - [x] Skeletal animations
@@ -8,9 +10,7 @@ A minimalistic game engine built in rust for stylized rendering with Vulkan back
 - [x] Cascaded shadow maps for directional light, and shadow mapping for spot lights.
 - [x] MSAA support
 - [x] PBR neutral tone mapping
-- [x] Render graph
-- [x] Flexible resource system with uber buffers
-- [x] Toon shading Blinn-Phong
+- [x] Toon shading with Blinn-Phong
 - [ ] Transparency
 - [ ] Simplified PBR
 - [ ] Froxel based volumetric fog
@@ -27,8 +27,10 @@ A minimalistic game engine built in rust for stylized rendering with Vulkan back
 - [ ] Morph targets
 
 ## Engine features
+- [x] Flexible resource system with uber buffers
 - [x] Render Graph
 - [x] ECS with bevy ECS
+- [ ] GPU driven rendering and culling techniques in compute shaders
 - [ ] Physics integration
 - [ ] Audio integration
 - [ ] UI framework

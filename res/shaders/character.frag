@@ -141,12 +141,12 @@ float dirShadow(vec3 N, vec3 L) {
 }
 
 float spotShadow(Light l, vec3 N, vec3 L) {
-    if (l.spotParams.z < 0.0) return 1.0;       // this light has no shadow layer
+    if (l.spotParams.z < 0.0) return 1.0;
     int layer = int(l.spotParams.z + 0.5);
 
     ShadowView sv = shadowViews[CASCADE_COUNT + layer];
     float dist = distance(fragPos, l.positionRange.xyz);
-    float texelWorld = sv.params.w * dist;       // grows with distance from the light
+    float texelWorld = sv.params.w * dist;
 
     float ndl = clamp(dot(N, L), 0.0, 1.0);
     vec3 p = fragPos + N * (texelWorld * sv.params.y * (1.0 - ndl));
