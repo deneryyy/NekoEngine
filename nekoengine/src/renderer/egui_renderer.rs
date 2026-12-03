@@ -13,7 +13,9 @@ use crate::{
 };
 
 pub struct EguiRenderer {
-    pub light_pos: glam::Vec3,
+    pub carrier_freq: f32,
+    pub mod_depth: f32,
+    pub mix_mod: f32,
     pub toon_params: ToonParamsUniformBufferObject,
     show_settings: bool,
     textures_to_free: HashSet<TextureId>,
@@ -70,11 +72,9 @@ impl EguiRenderer {
         };
 
         Ok(Self {
-            light_pos: glam::Vec3 {
-                x: 20.0,
-                y: 20.0,
-                z: 20.0,
-            },
+            carrier_freq: 40.0,
+            mod_depth: 1.0,
+            mix_mod: 0.0,
             toon_params: ToonParamsUniformBufferObject {
                 shadow_tint: glam::Vec4::from_array([0.6, 0.55, 0.8, 1.0]),
                 light_color: glam::Vec4::from_array([1.0, 1.0, 1.0, 0.1]),
@@ -166,9 +166,11 @@ impl EguiRenderer {
                     .collapsible(true)
                     .show(&ctx, |ui| {
                         ui.heading("Nekohazard Debug");
-                        ui.add(egui::DragValue::new(&mut self.light_pos.x).prefix("light pos x: "));
-                        ui.add(egui::DragValue::new(&mut self.light_pos.y).prefix("light pos y: "));
-                        ui.add(egui::DragValue::new(&mut self.light_pos.z).prefix("light pos z: "));
+                        ui.add(egui::DragValue::new(&mut self.carrier_freq).prefix("carrier frequency: "));
+                        ui.add(egui::DragValue::new(&mut self.mod_depth).prefix("mod depth: "));
+                        ui.add(
+                            egui::Slider::new(&mut self.mix_mod, 0.0..=1.0).text("mix modulation"),
+                        );
                         ui.add(
                             egui::DragValue::new(&mut self.toon_params.shadow_tint.x)
                                 .prefix("shadow tint r: "),
@@ -246,8 +248,7 @@ impl EguiRenderer {
             let _s = tracy_client::span!("egui set_texture");
             for (id, deltas) in textures_delta.set.drain() {
                 for delta in deltas {
-                    self.renderer
-                        .set_texture(queue, command_pool, id, &delta)?;
+                    self.renderer.set_texture(queue, command_pool, id, &delta)?;
                 }
             }
         }

@@ -5,13 +5,15 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(constant_id = 0) const int SAMPLES = 4;
 layout(set = 0, binding = 0) uniform texture2DMS hdr_msaa;
 layout(set = 0, binding = 1, rgba8) uniform writeonly image2D out_img;
+layout(set = 1, binding = 0) uniform PostProcessParams {
+    float floatPrecisionErrorN;
+    float carrierFreq;
+    float modDepth;
+    float mixMod;
+} params;
 layout(push_constant) uniform PC { float exposure; } pc;
 
-// ACES approximation (Narkowicz)
-vec3 tonemap_aces(vec3 x) {
-    const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
-}
+const float TAU = 6.28318530718;
 
 // Khronos PBR Neutral: keeps base colours intact, good for stylised/toon looks
 vec3 tonemap_neutral(vec3 color) {
@@ -33,9 +35,76 @@ vec3 linear_to_srgb(vec3 c) {
     return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
 }
 
+float hash21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+
+// Cheap single-sample fetch for the height field (avoids the full MSAA loop)
+vec3 scene(ivec2 p, ivec2 size) {
+    p = clamp(p, ivec2(0), size - 1);
+    return tonemap_neutral(texelFetch(hdr_msaa, p, 0).rgb * pc.exposure);
+}
+
+const float SPACING   = 6.0;    // px between scanlines (per channel)
+const float THICKNESS = 1.1;    // line half-width in px
+const int   MAX_STEPS = 24;     // must be >= AMP / SPACING + 2
+const float CUT_LO = 0.05;      // below this brightness = background, lines stay
+const float CUT_HI = 0.15;      // above this = solid surface, lines are killed
+const float EDGE_AMP = 110.0;    // px of displacement for the outline glitch
+const float JITTER   = 40.0;    // px of per-line horizontal shake
+
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
-    if (any(greaterThanEqual(p, imageSize(out_img)))) return;
+    ivec2 size = imageSize(out_img);
+    if (any(greaterThanEqual(p, size))) return;
+
+    float n    = params.floatPrecisionErrorN;
+    float y    = float(p.y) + 0.5;
+    float xN   = float(p.x) / float(size.x);
+
+    vec3 outCol = vec3(0.0);
+
+    for (int ch = 0; ch < 3; ch++) {
+        float chOff = float(ch) * SPACING / 3.0;          // interleave channel line sets
+        float chPh  = float(ch) * 1.7;                    // per-channel wave phase
+        float chX   = (float(ch) - 1.0) * 4.0;            // small horizontal fringe
+
+        // First scanline whose base is at/above this pixel; displacement only moves lines UP,
+        // so candidates are the lines at or below the pixel.
+        float k0 = floor((y - chOff) / SPACING) - 1.0;
+
+        float cover = 0.0;
+        float bright = 0.0;
+
+        for (int j = 0; j < MAX_STEPS; j++) {
+            float k  = k0 + float(j);
+            float yb = k * SPACING + chOff;
+            if (yb > float(size.y) + 2.0 || yb < -SPACING) continue;
+
+            ivec2 sp = ivec2(int(float(p.x) + chX), int(yb));
+            vec3 s   = scene(sp, size);
+            float h  = s[ch];                              // per-channel height => colour fringing
+            float solid = smoothstep(CUT_LO, CUT_HI, h);
+
+            // ---- modulation ----
+            // carrier: slow wave along x, phase-shifted per line (FM-ish sway)
+            float carrier = sin(TAU * params.carrierFreq * xN
+                                + n * 1.5 + k * 0.35 + chPh);
+            // modulator: low-freq envelope that changes per line
+            float mod_ = sin(n * 0.7 + k * 0.11 + chPh) * 0.5 + 0.5;
+
+            float wave = carrier * mod_ * 14.0 * params.modDepth;
+            float disp = h * EDGE_AMP * params.modDepth + wave * (1.0 - solid);
+
+            float yd = yb - disp;
+            float d  = abs(y - yd);
+            float c  = (1.0 - smoothstep(THICKNESS - 0.5, THICKNESS + 0.5, d)) * (1.0 - solid);
+
+            if (c > cover) {
+                cover  = c;
+                bright = 0.55 + 0.45 * h;                 // brighter where the scene is bright
+            }
+        }
+        outCol[ch] = cover * bright;
+    }
 
     vec3 acc = vec3(0.0);
     for (int i = 0; i < SAMPLES; i++) {
@@ -43,5 +112,6 @@ void main() {
         acc += tonemap_neutral(c); 
     }
     acc /= float(SAMPLES);
-    imageStore(out_img, p, vec4(linear_to_srgb(acc), 1.0));
+
+    imageStore(out_img, p, vec4(linear_to_srgb(clamp(mix(outCol, acc, params.mixMod), 0.0, 1.0)), 1.0));
 }

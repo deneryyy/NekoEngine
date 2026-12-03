@@ -59,6 +59,7 @@ pub struct AllocatedBuffer {
 }
 
 pub struct RenderingContext {
+    pub push_descriptor_loader: ash::khr::push_descriptor::Device,
     pub msaa_samples: (vk::SampleCountFlags, u32),
     pub calibrated_timestamps: Option<ash::ext::calibrated_timestamps::Device>,
     pub queues: Vec<vk::Queue>,
@@ -321,7 +322,10 @@ impl RenderingContext {
                 "This device doesn't support MSAA"
             );
 
-            let mut extension_names = Vec::from([ash::khr::swapchain::NAME.as_ptr()]);
+            let mut extension_names = Vec::from([
+                ash::khr::swapchain::NAME.as_ptr(),
+                ash::khr::push_descriptor::NAME.as_ptr(),
+            ]);
             if use_calibrated_timestamps {
                 extension_names.push(ash::ext::calibrated_timestamps::NAME.as_ptr());
             }
@@ -344,11 +348,11 @@ impl RenderingContext {
                 .enabled_features(&physical_device.features)
                 .queue_create_infos(&queue_create_infos)
                 .enabled_extension_names(&extension_names);
-            if device_api >= vk::API_VERSION_1_3 {
-                device_info = device_info.push_next(&mut v13_features);
-            }
+            device_info = device_info.push_next(&mut v13_features);
             device_info = device_info.push_next(&mut v12_features);
             let device = instance.create_device(physical_device.handle, &device_info, None)?;
+
+            let push_descriptor_loader = ash::khr::push_descriptor::Device::new(&instance, &device);
 
             let swapchain_extension = ash::khr::swapchain::Device::new(&instance, &device);
             let calibrated_timestamps = use_calibrated_timestamps
@@ -360,6 +364,7 @@ impl RenderingContext {
                 .collect::<Vec<_>>();
 
             Ok(Self {
+                push_descriptor_loader,
                 msaa_samples: (samples, samples_num),
                 calibrated_timestamps,
                 queues,
@@ -415,6 +420,35 @@ impl RenderingContext {
             )
             .pfn_user_callback(Some(Self::debug_callback))
     }
+
+    pub fn create_buffer(
+        &self,
+        name: &str,
+        allocator: &mut Allocator,
+        alloc_size: u64,
+        usage: vk::BufferUsageFlags,
+        location: MemoryLocation,
+    ) -> Result<AllocatedBuffer> {
+        unsafe {
+            let buffer = self.device.create_buffer(
+                &BufferCreateInfo::default().usage(usage).size(alloc_size),
+                None,
+            )?;
+            let requirements = self.device.get_buffer_memory_requirements(buffer);
+            let allocation = allocator.allocate(&AllocationCreateDesc {
+                name: name,
+                requirements,
+                location,
+                linear: true,
+                allocation_scheme: AllocationScheme::GpuAllocatorManaged,
+            })?;
+
+            self.device
+                .bind_buffer_memory(buffer, allocation.memory(), allocation.offset())?;
+            Ok(AllocatedBuffer { buffer, allocation })
+        }
+    }
+
 
     pub fn create_image(
         &self,
@@ -955,34 +989,6 @@ impl RenderingContext {
         Ok(framebuffer)
     }
 
-    pub fn create_buffer(
-        &self,
-        name: &str,
-        allocator: &mut Allocator,
-        alloc_size: u64,
-        usage: vk::BufferUsageFlags,
-        location: MemoryLocation,
-    ) -> Result<AllocatedBuffer> {
-        unsafe {
-            let buffer = self.device.create_buffer(
-                &BufferCreateInfo::default().usage(usage).size(alloc_size),
-                None,
-            )?;
-            let requirements = self.device.get_buffer_memory_requirements(buffer);
-            let allocation = allocator.allocate(&AllocationCreateDesc {
-                name: name,
-                requirements,
-                location,
-                linear: true,
-                allocation_scheme: AllocationScheme::GpuAllocatorManaged,
-            })?;
-
-            self.device
-                .bind_buffer_memory(buffer, allocation.memory(), allocation.offset())?;
-            Ok(AllocatedBuffer { buffer, allocation })
-        }
-    }
-
     pub fn destroy_buffer(&self, allocator: &mut Allocator, buffer: &mut AllocatedBuffer) {
         allocator
             .free(std::mem::take(&mut buffer.allocation))
@@ -1019,6 +1025,7 @@ impl Surface {
     pub fn new(handle: vk::SurfaceKHR) -> Self {
         Self { handle }
     }
+
     pub fn query(
         &self,
         context: Arc<RenderingContext>,

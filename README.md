@@ -30,6 +30,7 @@ A minimalistic game engine built in rust for stylized rendering with Vulkan back
 - [x] Flexible resource system with uber buffers
 - [x] Render Graph
 - [x] ECS with bevy ECS
+- [x] Tracy profiler integration
 - [ ] GPU driven rendering and culling techniques in compute shaders
 - [ ] Physics integration
 - [ ] Audio integration

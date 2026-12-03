@@ -2,6 +2,8 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use ash::vk;
+use gpu_allocator::vulkan::Allocator;
+use parking_lot::Mutex;
 
 use crate::{
     gpu::{
@@ -17,6 +19,7 @@ use crate::{
 pub struct PostProcessing {
     descriptor_allocator: DescriptorAllocator,
     post_process_set: vk::DescriptorSet,
+    post_process_push_descriptor_set_layout: vk::DescriptorSetLayout,
     post_process_set_layout: vk::DescriptorSetLayout,
     pipeline: vk::Pipeline,
     layout: vk::PipelineLayout,
@@ -31,6 +34,14 @@ struct ShaderConstants {
 #[repr(C, align(16))]
 struct PostProcessPushConstants {
     exposure: f32,
+}
+
+#[repr(C)]
+pub struct PostProcessParams {
+    pub float_precision_error_n: f32,
+    pub carrier_freq: f32,
+    pub mod_depth: f32,
+    pub mix_mod: f32,
 }
 
 impl PostProcessing {
@@ -62,9 +73,20 @@ impl PostProcessing {
                 vk::ShaderStageFlags::COMPUTE,
                 vk::DescriptorBindingFlags::UPDATE_AFTER_BIND,
             );
+
+        let post_process_push_descriptor_layout_builder = DescriptorLayoutBuilder::new().binding(
+            0,
+            vk::DescriptorType::UNIFORM_BUFFER,
+            1,
+            vk::ShaderStageFlags::COMPUTE,
+            vk::DescriptorBindingFlags::empty(),
+        );
         let post_process_set_layout = post_process_layout_builder.build(&context.device, false)?;
+        let post_process_push_descriptor_set_layout =
+            post_process_push_descriptor_layout_builder.build(&context.device, true)?;
         let post_process_set =
             descriptor_allocator.allocate(&context.device, post_process_set_layout, None)?;
+
         DescriptorWriter::new()
             .image(
                 0,
@@ -94,6 +116,7 @@ impl PostProcessing {
 
         let mut descriptors = Vec::new();
         descriptors.push(post_process_set_layout);
+        descriptors.push(post_process_push_descriptor_set_layout);
         let push_constant_range = vk::PushConstantRange::default()
             .offset(0)
             .size(std::mem::size_of::<PostProcessPushConstants>() as u32)
@@ -149,6 +172,7 @@ impl PostProcessing {
         Ok(Self {
             descriptor_allocator,
             post_process_set,
+            post_process_push_descriptor_set_layout,
             post_process_set_layout,
             pipeline: pipelines[0],
             layout,
@@ -190,6 +214,24 @@ impl PostProcessing {
                 &[self.post_process_set],
                 &[],
             );
+
+            let mut writer = DescriptorWriter::new();
+            let writes = writer
+                .buffer(
+                    0,
+                    vk::DescriptorType::UNIFORM_BUFFER,
+                    frame.post_process_uniform_buffer.buffer,
+                    0,
+                    std::mem::size_of::<PostProcessParams>() as u64,
+                )
+                .get_writes(vk::DescriptorSet::null());
+            self.context.push_descriptor_loader.cmd_push_descriptor_set(
+                cb,
+                vk::PipelineBindPoint::COMPUTE,
+                self.layout,
+                1,
+                &writes,
+            );
             let post_process_push_constants = PostProcessPushConstants { exposure: 1.0 };
             device.cmd_push_constants(
                 cb,
@@ -217,6 +259,9 @@ impl Drop for PostProcessing {
     fn drop(&mut self) {
         unsafe {
             self.descriptor_allocator.destroy(&self.context.device);
+            self.context
+                .device
+                .destroy_descriptor_set_layout(self.post_process_push_descriptor_set_layout, None);
             self.context
                 .device
                 .destroy_descriptor_set_layout(self.post_process_set_layout, None);

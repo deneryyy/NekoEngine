@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::{Ok, Result};
 use bevy_ecs::{
@@ -33,7 +36,7 @@ use crate::{
             LightingParamsUniformBufferObject, MAX_LIGHTS, MAX_LIGHTS_PER_CLUSTER, PointLight,
             SpotLight,
         },
-        post_processing::PostProcessing,
+        post_processing::{PostProcessParams, PostProcessing},
         render_graph::{ImageAccess, ImportState, RenderGraph},
         shadow_renderer::{
             CASCADE_COUNT, CASCADE_RES, GpuShadowView, MAX_SHADOW_VIEWS, MAX_SPOT_SHADOWS,
@@ -94,6 +97,7 @@ pub struct ExtractedFrame(pub RenderFrame);
 pub struct Frame {
     lighting_set: vk::DescriptorSet,
     frame_set: vk::DescriptorSet,
+    post_process_uniform_buffer: AllocatedBuffer,
     cluster_indices_buffer: AllocatedBuffer,
     cluster_counts_buffer: AllocatedBuffer,
     cluster_aabbs_buffer: AllocatedBuffer,
@@ -403,6 +407,14 @@ impl Renderer {
                     gpu_allocator::MemoryLocation::GpuOnly,
                 )?;
 
+                let post_process_uniform_buffer = context.create_buffer(
+                    "Post Process Uniform Buffer",
+                    &mut allocator.lock(),
+                    std::mem::size_of::<PostProcessParams>() as u64,
+                    vk::BufferUsageFlags::UNIFORM_BUFFER,
+                    gpu_allocator::MemoryLocation::CpuToGpu,
+                )?;
+
                 let frame_set = global_descriptor_allocator.allocate(
                     &context.device,
                     frame_set_layout,
@@ -484,6 +496,7 @@ impl Renderer {
                 frames.push(Frame {
                     lighting_set,
                     frame_set,
+                    post_process_uniform_buffer,
                     cluster_indices_buffer,
                     cluster_counts_buffer,
                     cluster_aabbs_buffer,
@@ -801,7 +814,7 @@ impl Renderer {
         }
     }
 
-    fn upload_uniform_buffer(render_frame: &RenderFrame, swapchain: &Swapchain, frame: &Frame) {
+    fn upload_uniform_buffers(render_frame: &RenderFrame, swapchain: &Swapchain, frame: &Frame, egui: &EguiRenderer) {
         let _s = tracy_client::span!("upload_uniform_buffer");
         unsafe {
             let mut proj = glam::Mat4::perspective_rh(
@@ -861,6 +874,15 @@ impl Renderer {
                 .unwrap()
                 .as_ptr();
             std::ptr::copy_nonoverlapping(&lighting_ubo, lighting_ubo_ptr.cast(), 1);
+            let post_process_ubo = PostProcessParams {
+                float_precision_error_n: 1.78e9,
+                carrier_freq: egui.carrier_freq,
+                mod_depth: egui.mod_depth,
+                mix_mod: egui.mix_mod,
+            };
+            let post_process_ubo_ptr = frame.post_process_uniform_buffer.allocation.mapped_ptr().unwrap().as_ptr();
+
+            std::ptr::copy_nonoverlapping(&post_process_ubo, post_process_ubo_ptr.cast(), 1);
         }
     }
 
@@ -981,7 +1003,7 @@ impl Renderer {
             self.gpu_profiler
                 .begin_frame(&self.context.device, frame.command_buffer, frame_index);
 
-            Self::upload_uniform_buffer(&render_frame, &self.swapchain, frame);
+            Self::upload_uniform_buffers(&render_frame, &self.swapchain, frame, &self.egui_renderer);
 
             let mut graph = RenderGraph::new();
             let dir_shadow_map = graph.import_image(
@@ -1212,6 +1234,8 @@ impl Drop for Renderer {
                     .destroy_buffer(&mut self.allocator.lock(), &mut frame.cluster_aabbs_buffer);
                 self.context
                     .destroy_buffer(&mut self.allocator.lock(), &mut frame.cluster_counts_buffer);
+                self.context
+                    .destroy_buffer(&mut self.allocator.lock(), &mut frame.post_process_uniform_buffer);
                 self.context.destroy_buffer(
                     &mut self.allocator.lock(),
                     &mut frame.cluster_indices_buffer,
