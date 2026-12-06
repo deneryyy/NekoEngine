@@ -13,7 +13,10 @@ use crate::{
 };
 
 pub struct EguiRenderer {
-    pub carrier_freq: f32,
+    pub tonemap_exposure: f32,
+    pub agx_power: f32,
+    pub agx_sat: f32,
+    pub tonemap_mode: u32,
     pub mod_depth: f32,
     pub mix_mod: f32,
     pub toon_params: ToonParamsUniformBufferObject,
@@ -72,9 +75,12 @@ impl EguiRenderer {
         };
 
         Ok(Self {
-            carrier_freq: 40.0,
+            tonemap_exposure: 1.0,
+            agx_power: 1.35,
+            agx_sat: 1.4,
+            tonemap_mode: 1,
             mod_depth: 1.0,
-            mix_mod: 0.0,
+            mix_mod: 1.0,
             toon_params: ToonParamsUniformBufferObject {
                 shadow_tint: glam::Vec4::from_array([0.6, 0.55, 0.8, 1.0]),
                 light_color: glam::Vec4::from_array([1.0, 1.0, 1.0, 0.1]),
@@ -166,7 +172,10 @@ impl EguiRenderer {
                     .collapsible(true)
                     .show(&ctx, |ui| {
                         ui.heading("Nekohazard Debug");
-                        ui.add(egui::DragValue::new(&mut self.carrier_freq).prefix("carrier frequency: "));
+                        ui.add(egui::DragValue::new(&mut self.tonemap_exposure).prefix("tonemap exposure: "));
+                        ui.add(egui::DragValue::new(&mut self.agx_power).prefix("agx power: "));
+                        ui.add(egui::DragValue::new(&mut self.agx_sat).prefix("agx saturation: "));
+                        ui.add(egui::DragValue::new(&mut self.tonemap_mode).prefix("tonemap mode: "));
                         ui.add(egui::DragValue::new(&mut self.mod_depth).prefix("mod depth: "));
                         ui.add(
                             egui::Slider::new(&mut self.mix_mod, 0.0..=1.0).text("mix modulation"),

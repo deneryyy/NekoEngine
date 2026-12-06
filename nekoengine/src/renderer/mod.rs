@@ -1,7 +1,4 @@
-use std::{
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::sync::Arc;
 
 use anyhow::{Ok, Result};
 use bevy_ecs::{
@@ -814,7 +811,12 @@ impl Renderer {
         }
     }
 
-    fn upload_uniform_buffers(render_frame: &RenderFrame, swapchain: &Swapchain, frame: &Frame, egui: &EguiRenderer) {
+    fn upload_uniform_buffers(
+        render_frame: &RenderFrame,
+        swapchain: &Swapchain,
+        frame: &Frame,
+        egui: &EguiRenderer,
+    ) {
         let _s = tracy_client::span!("upload_uniform_buffer");
         unsafe {
             let mut proj = glam::Mat4::perspective_rh(
@@ -875,12 +877,20 @@ impl Renderer {
                 .as_ptr();
             std::ptr::copy_nonoverlapping(&lighting_ubo, lighting_ubo_ptr.cast(), 1);
             let post_process_ubo = PostProcessParams {
+                exposure: egui.tonemap_exposure,
+                agx_power: egui.agx_power,
+                agx_sat: egui.agx_sat,
+                mode: egui.tonemap_mode,
                 float_precision_error_n: 1.78e9,
-                carrier_freq: egui.carrier_freq,
                 mod_depth: egui.mod_depth,
                 mix_mod: egui.mix_mod,
             };
-            let post_process_ubo_ptr = frame.post_process_uniform_buffer.allocation.mapped_ptr().unwrap().as_ptr();
+            let post_process_ubo_ptr = frame
+                .post_process_uniform_buffer
+                .allocation
+                .mapped_ptr()
+                .unwrap()
+                .as_ptr();
 
             std::ptr::copy_nonoverlapping(&post_process_ubo, post_process_ubo_ptr.cast(), 1);
         }
@@ -1003,7 +1013,12 @@ impl Renderer {
             self.gpu_profiler
                 .begin_frame(&self.context.device, frame.command_buffer, frame_index);
 
-            Self::upload_uniform_buffers(&render_frame, &self.swapchain, frame, &self.egui_renderer);
+            Self::upload_uniform_buffers(
+                &render_frame,
+                &self.swapchain,
+                frame,
+                &self.egui_renderer,
+            );
 
             let mut graph = RenderGraph::new();
             let dir_shadow_map = graph.import_image(
@@ -1234,8 +1249,10 @@ impl Drop for Renderer {
                     .destroy_buffer(&mut self.allocator.lock(), &mut frame.cluster_aabbs_buffer);
                 self.context
                     .destroy_buffer(&mut self.allocator.lock(), &mut frame.cluster_counts_buffer);
-                self.context
-                    .destroy_buffer(&mut self.allocator.lock(), &mut frame.post_process_uniform_buffer);
+                self.context.destroy_buffer(
+                    &mut self.allocator.lock(),
+                    &mut frame.post_process_uniform_buffer,
+                );
                 self.context.destroy_buffer(
                     &mut self.allocator.lock(),
                     &mut frame.cluster_indices_buffer,

@@ -31,15 +31,13 @@ struct ShaderConstants {
     samples: u32,
 }
 
-#[repr(C, align(16))]
-struct PostProcessPushConstants {
-    exposure: f32,
-}
-
 #[repr(C)]
 pub struct PostProcessParams {
+    pub exposure: f32,
+    pub agx_power: f32,
+    pub agx_sat: f32,
+    pub mode: u32,       // 0 = Khronos Neutral, 1 = AgX
     pub float_precision_error_n: f32,
-    pub carrier_freq: f32,
     pub mod_depth: f32,
     pub mix_mod: f32,
 }
@@ -117,15 +115,11 @@ impl PostProcessing {
         let mut descriptors = Vec::new();
         descriptors.push(post_process_set_layout);
         descriptors.push(post_process_push_descriptor_set_layout);
-        let push_constant_range = vk::PushConstantRange::default()
-            .offset(0)
-            .size(std::mem::size_of::<PostProcessPushConstants>() as u32)
-            .stage_flags(vk::ShaderStageFlags::COMPUTE);
         let layout = unsafe {
             context.device.create_pipeline_layout(
                 &vk::PipelineLayoutCreateInfo::default()
                     .set_layouts(&descriptors)
-                    .push_constant_ranges(&[push_constant_range]),
+                    .push_constant_ranges(&[]),
                 None,
             )?
         };
@@ -231,17 +225,6 @@ impl PostProcessing {
                 self.layout,
                 1,
                 &writes,
-            );
-            let post_process_push_constants = PostProcessPushConstants { exposure: 1.0 };
-            device.cmd_push_constants(
-                cb,
-                self.layout,
-                vk::ShaderStageFlags::COMPUTE,
-                0,
-                std::slice::from_raw_parts(
-                    &post_process_push_constants as *const _ as *const u8,
-                    std::mem::size_of::<PostProcessPushConstants>(),
-                ),
             );
 
             device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, self.pipeline);
