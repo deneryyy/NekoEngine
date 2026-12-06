@@ -3,7 +3,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
-// 
+//
 //     http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
@@ -14,8 +14,6 @@
 
 use anyhow::{Context, Result};
 use ash::vk;
-use gpu_allocator::vulkan::Allocator;
-use parking_lot::Mutex;
 use std::sync::Arc;
 
 use crate::gpu::{
@@ -30,14 +28,13 @@ pub struct Uploader {
     cmd: vk::CommandBuffer,
     command_pool: vk::CommandPool,
     ring: RingStagingBuffer,
-    allocator: Arc<Mutex<Allocator>>,
     context: Arc<RenderingContext>,
 }
 
 const IMAGE_COPY_ALIGN: u64 = 16;
 
 impl Uploader {
-    pub fn new(context: Arc<RenderingContext>, allocator: Arc<Mutex<Allocator>>) -> Result<Self> {
+    pub fn new(context: Arc<RenderingContext>) -> Result<Self> {
         unsafe {
             let command_pool = context.device.create_command_pool(
                 &vk::CommandPoolCreateInfo::default()
@@ -71,12 +68,7 @@ impl Uploader {
                 fence,
                 cmd,
                 command_pool,
-                ring: RingStagingBuffer::new(
-                    context.clone(),
-                    &mut allocator.clone().lock(),
-                    128 * 1024 * 1024,
-                )?,
-                allocator,
+                ring: RingStagingBuffer::new(context.clone(), 128 * 1024 * 1024)?,
                 context,
             })
         }
@@ -182,8 +174,9 @@ impl Uploader {
             height,
             depth: 1,
         };
+        let allocator = &self.context.allocator;
         let image = self.context.create_image(
-            &mut self.allocator.lock(),
+            &mut allocator.lock(),
             extent,
             format,
             vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED,
@@ -246,8 +239,9 @@ impl Uploader {
 impl Drop for Uploader {
     fn drop(&mut self) {
         unsafe {
+            let allocator = &self.context.allocator;
             self.context
-                .destroy_buffer(&mut self.allocator.lock(), &mut self.ring.buffer);
+                .destroy_buffer(&mut allocator.lock(), &mut self.ring.buffer);
             self.context.device.destroy_fence(self.fence, None);
             self.context
                 .device

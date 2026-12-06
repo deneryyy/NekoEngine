@@ -3,7 +3,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
-// 
+//
 //     http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
@@ -22,19 +22,18 @@ use bevy_ecs::{
     system::{Query, Res, ResMut, Single},
 };
 use glam::Mat4;
-use gpu_allocator::vulkan::{Allocator, AllocatorCreateDesc};
+use gpu_allocator::vulkan::Allocator;
 use parking_lot::Mutex;
 use winit::window::Window;
 
 use crate::{
     Assets, Time, WindowSize, add_pass,
     gpu::{
-        context::{AllocatedBuffer, RenderingContext},
+        context::{AllocatedBuffer, AllocatedImage, RenderingContext},
         descriptor::{
             DescriptorAllocator, DescriptorLayoutBuilder, DescriptorWriter, PoolSizeRatio,
         },
         profiler::GpuProfiler,
-        staging::RingStagingBuffer,
         sync::FRAME_OVERLAP,
     },
     renderer::{
@@ -84,10 +83,13 @@ pub struct ModelInstance(pub Handle<Model>);
 #[derive(Component)]
 pub struct Visibility(pub bool);
 
+#[derive(Resource, Default)]
+pub struct ExtractedFrame(pub RenderFrame);
+
 #[derive(Default)]
 pub struct RenderFrame {
     pub camera: RenderCamera,
-    pub toon_ubo: ToonParamsUniformBufferObject,
+    pub toon_ubo: ToonParams,
     pub instances: Vec<RenderInstance>,
     pub joint_matrices: Vec<Mat4>,
     pub dir_light: Option<GpuDirectional>,
@@ -102,8 +104,13 @@ pub struct RenderInstance {
     pub skin_offsets: Vec<u32>,
 }
 
-#[derive(Resource, Default)]
-pub struct ExtractedFrame(pub RenderFrame);
+pub struct SceneTargets {
+    pub msaa_color: AllocatedImage,
+    pub depth: AllocatedImage,
+    pub color: AllocatedImage,
+    pub extent: vk::Extent2D,
+    pub generation: u32,
+}
 
 pub struct Frame {
     lighting_set: vk::DescriptorSet,
@@ -133,7 +140,7 @@ struct GlobalUniformBufferObject {
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
-pub struct ToonParamsUniformBufferObject {
+pub struct ToonParams {
     pub shadow_tint: glam::Vec4,
     pub light_color: glam::Vec4,
     pub step_threshold: f32,
@@ -160,7 +167,6 @@ pub struct Renderer {
     frame_set_layout: vk::DescriptorSetLayout,
     texture_descriptors: vk::DescriptorSet,
     texture_descriptor_set_layout: vk::DescriptorSetLayout,
-    allocator: Arc<Mutex<Allocator>>,
     skin_descriptors: SkinDescriptors,
     global_descriptor_allocator: DescriptorAllocator,
     render_finished_semaphores: Vec<vk::Semaphore>,
@@ -189,14 +195,7 @@ impl Renderer {
         let mut swapchain = Swapchain::new(context.clone(), window.clone())?;
         swapchain.resize()?;
 
-        let allocator = Arc::new(Mutex::new(Allocator::new(&AllocatorCreateDesc {
-            instance: context.instance.clone(),
-            device: context.device.clone(),
-            physical_device: context.physical_device.handle,
-            debug_settings: Default::default(),
-            buffer_device_address: true,
-            allocation_sizes: Default::default(),
-        })?));
+        let allocator = &context.clone().allocator;
 
         let ratios = Vec::from([
             PoolSizeRatio {
@@ -353,7 +352,7 @@ impl Renderer {
                 let toon_params_uniform_buffer = context.create_buffer(
                     "Toon Params Uniform Buffer",
                     &mut allocator.lock(),
-                    std::mem::size_of::<ToonParamsUniformBufferObject>() as u64,
+                    std::mem::size_of::<ToonParams>() as u64,
                     vk::BufferUsageFlags::UNIFORM_BUFFER,
                     gpu_allocator::MemoryLocation::CpuToGpu,
                 )?;
@@ -449,7 +448,7 @@ impl Renderer {
                         vk::DescriptorType::UNIFORM_BUFFER,
                         toon_params_uniform_buffer.buffer,
                         0,
-                        std::mem::size_of::<ToonParamsUniformBufferObject>() as u64,
+                        std::mem::size_of::<ToonParams>() as u64,
                     )
                     .buffer(
                         2,
@@ -533,7 +532,6 @@ impl Renderer {
 
             let shadow_renderer = ShadowRenderer::new(
                 context.clone(),
-                allocator.clone(),
                 resources.clone(),
                 frame_set_layout,
                 skin_descriptors.skin_set_layout,
@@ -584,7 +582,6 @@ impl Renderer {
                 egui_renderer,
                 character_renderer: CharacterRenderer::new(
                     context.clone(),
-                    allocator.clone(),
                     resources.clone(),
                     &swapchain,
                     frame_set_layout,
@@ -598,7 +595,6 @@ impl Renderer {
                 frame_set_layout,
                 texture_descriptors: texture_set,
                 texture_descriptor_set_layout: texture_set_layout,
-                allocator: allocator.clone(),
                 skin_descriptors,
                 global_descriptor_allocator,
                 render_finished_semaphores,
@@ -1233,6 +1229,7 @@ impl Drop for Renderer {
                 .for_each(|semaphore| {
                     self.context.device.destroy_semaphore(semaphore, None);
                 });
+            let allocator = &self.context.allocator;
 
             self.frames.drain(..).for_each(|mut frame| {
                 self.context
@@ -1248,31 +1245,31 @@ impl Drop for Renderer {
                     .device
                     .destroy_command_pool(frame.command_pool, None);
                 self.context
-                    .destroy_buffer(&mut self.allocator.lock(), &mut frame.joint_buffer);
+                    .destroy_buffer(&mut allocator.lock(), &mut frame.joint_buffer);
                 self.context.destroy_buffer(
-                    &mut self.allocator.lock(),
+                    &mut allocator.lock(),
                     &mut frame.toon_params_uniform_buffer,
                 );
                 self.context
-                    .destroy_buffer(&mut self.allocator.lock(), &mut frame.global_uniform_buffer);
+                    .destroy_buffer(&mut allocator.lock(), &mut frame.global_uniform_buffer);
                 self.context
-                    .destroy_buffer(&mut self.allocator.lock(), &mut frame.shadow_view_buffer);
+                    .destroy_buffer(&mut allocator.lock(), &mut frame.shadow_view_buffer);
                 self.context
-                    .destroy_buffer(&mut self.allocator.lock(), &mut frame.lights_buffer);
+                    .destroy_buffer(&mut allocator.lock(), &mut frame.lights_buffer);
                 self.context
-                    .destroy_buffer(&mut self.allocator.lock(), &mut frame.cluster_aabbs_buffer);
+                    .destroy_buffer(&mut allocator.lock(), &mut frame.cluster_aabbs_buffer);
                 self.context
-                    .destroy_buffer(&mut self.allocator.lock(), &mut frame.cluster_counts_buffer);
+                    .destroy_buffer(&mut allocator.lock(), &mut frame.cluster_counts_buffer);
                 self.context.destroy_buffer(
-                    &mut self.allocator.lock(),
+                    &mut allocator.lock(),
                     &mut frame.post_process_uniform_buffer,
                 );
                 self.context.destroy_buffer(
-                    &mut self.allocator.lock(),
+                    &mut allocator.lock(),
                     &mut frame.cluster_indices_buffer,
                 );
                 self.context.destroy_buffer(
-                    &mut self.allocator.lock(),
+                    &mut allocator.lock(),
                     &mut frame.lighting_params_uniform_buffer,
                 );
             });

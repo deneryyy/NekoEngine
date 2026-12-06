@@ -3,7 +3,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
-// 
+//
 //     http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
@@ -18,7 +18,7 @@ use bevy_ecs::{component::Component, resource::Resource};
 use glam::{Mat4, Vec3, Vec4};
 use gpu_allocator::vulkan::Allocator;
 use parking_lot::Mutex;
-use std::sync::Arc;
+use std::{mem::ManuallyDrop, sync::Arc};
 
 use crate::{
     gpu::context::{AllocatedImage, RenderingContext},
@@ -89,19 +89,18 @@ pub struct ShadowRenderer {
     dir_shadow_map_views: Vec<vk::ImageView>,
     pub dir_shadow_map: AllocatedImage,
     resources: Arc<Mutex<Resources>>,
-    allocator: Arc<Mutex<Allocator>>,
     context: Arc<RenderingContext>,
 }
 
 impl ShadowRenderer {
     pub fn new<'a>(
         context: Arc<RenderingContext>,
-        allocator: Arc<Mutex<Allocator>>,
         resources: Arc<Mutex<Resources>>,
         frame_set_layout: vk::DescriptorSetLayout,
         skin_set_layout: vk::DescriptorSetLayout,
         skin_set: vk::DescriptorSet,
     ) -> Result<Self> {
+        let allocator = &context.allocator;
         let dir_shadow_map = context.create_image(
             &mut allocator.lock(),
             vk::Extent3D {
@@ -233,7 +232,6 @@ impl ShadowRenderer {
             dir_shadow_map_views,
             dir_shadow_map,
             resources,
-            allocator,
             context,
         })
     }
@@ -469,10 +467,12 @@ impl Drop for ShadowRenderer {
             self.context
                 .device
                 .destroy_pipeline(self.shadow_pipeline, None);
+
+            let allocator = &self.context.allocator;
             self.context
-                .destroy_image(&mut self.allocator.lock(), &mut self.dir_shadow_map);
+                .destroy_image(&mut allocator.lock(), &mut self.dir_shadow_map);
             self.context
-                .destroy_image(&mut self.allocator.lock(), &mut self.spot_shadow_map);
+                .destroy_image(&mut allocator.lock(), &mut self.spot_shadow_map);
         }
     }
 }

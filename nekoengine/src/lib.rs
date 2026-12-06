@@ -244,17 +244,17 @@ impl Engine {
         let mut render_frame = RenderFrame::default();
         render_frame.camera = RenderCamera::new(
             glam::Vec3 {
-                x: 2.0,
-                y: 2.0,
-                z: 2.0,
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
             },
             glam::Vec3 {
                 x: 0.0,
                 y: 1.0,
                 z: 0.0,
             },
-            225.0,
-            -37.0,
+            0.0,
+            0.0,
             0.0,
             window_config.size.0 as f32 / window_config.size.1 as f32,
         );

@@ -3,7 +3,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
-// 
+//
 //     http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use ash::vk;
-use gpu_allocator::vulkan::{Allocator, AllocatorCreateDesc};
+use gpu_allocator::vulkan::Allocator;
 use parking_lot::Mutex;
 
 use crate::gpu::context::RenderingContext;
@@ -46,20 +46,11 @@ pub struct Resources {
     pub bindless: BindlessTextures,
     geometry_pool: GeometryPool,
     uploader: Uploader,
-    allocator: Arc<Mutex<Allocator>>,
     context: Arc<RenderingContext>,
 }
 
 impl Resources {
     pub fn new(context: Arc<RenderingContext>) -> Result<Self> {
-        let allocator = Arc::new(Mutex::new(Allocator::new(&AllocatorCreateDesc {
-            instance: context.instance.clone(),
-            device: context.device.clone(),
-            physical_device: context.physical_device.handle,
-            debug_settings: Default::default(),
-            buffer_device_address: true,
-            allocation_sizes: Default::default(),
-        })?));
         Ok(Self {
             white_material: None,
             white_texture: None,
@@ -68,10 +59,9 @@ impl Resources {
             meshes: Pool::new(),
             models: Pool::new(),
             bindless: BindlessTextures::new(context.clone(), 65536)?,
-            geometry_pool: GeometryPool::new(context.clone(), allocator.clone())?,
-            uploader: Uploader::new(context.clone(), allocator.clone())
+            geometry_pool: GeometryPool::new(context.clone())?,
+            uploader: Uploader::new(context.clone())
                 .expect("failed to create uploader!"),
-            allocator,
             context: context,
         })
     }
@@ -242,8 +232,9 @@ impl Resources {
 impl Drop for Resources {
     fn drop(&mut self) {
         for mut texture in self.textures.drain() {
+            let allocator = &self.context.allocator;
             self.context
-                .destroy_image(&mut self.allocator.lock(), &mut texture.image);
+                .destroy_image(&mut allocator.lock(), &mut texture.image);
         }
     }
 }

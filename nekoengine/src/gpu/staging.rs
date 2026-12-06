@@ -38,12 +38,12 @@ fn align_up(v: u64, a: u64) -> u64 {
 impl RingStagingBuffer {
     pub fn new(
         context: Arc<RenderingContext>,
-        allocator: &mut Allocator,
         size: u64,
     ) -> Result<Self> {
+        let allocator = &context.allocator;
         let buffer = context.create_buffer(
             "Ring staging buffer",
-            allocator,
+            &mut allocator.lock(),
             size,
             vk::BufferUsageFlags::TRANSFER_SRC,
             gpu_allocator::MemoryLocation::CpuToGpu,

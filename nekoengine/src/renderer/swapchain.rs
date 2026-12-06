@@ -3,7 +3,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
-// 
+//
 //     http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
@@ -12,19 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::sync::Arc;
+use std::{mem::ManuallyDrop, sync::Arc};
 
 use anyhow::{Context, Result, bail};
 use ash::vk::{self};
-use gpu_allocator::vulkan::{Allocator, AllocatorCreateDesc};
+use gpu_allocator::vulkan::Allocator;
+use parking_lot::Mutex;
 use winit::window::Window;
 
 use std::result::Result::Ok as stdOk;
 
-use crate::gpu::context::{AllocatedImage, RenderingContext, Surface};
+use crate::gpu::context::{AllocatedImage, RenderingContext};
 
 pub struct Swapchain {
-    allocator: Allocator,
     pub depth_image: AllocatedImage,
     pub resolve_image: AllocatedImage,
     pub msaa_draw_image: AllocatedImage,
@@ -62,14 +62,7 @@ impl Swapchain {
             },
         );
 
-        let mut allocator = Allocator::new(&AllocatorCreateDesc {
-            instance: context.instance.clone(),
-            device: context.device.clone(),
-            physical_device: context.physical_device.handle,
-            debug_settings: Default::default(),
-            buffer_device_address: true,
-            allocation_sizes: Default::default(),
-        })?;
+        let mut allocator = &context.allocator;
 
         let extent_3d = vk::Extent3D {
             width: extent.width,
@@ -77,12 +70,13 @@ impl Swapchain {
             depth: 1,
         };
         let msaa_draw_image =
-            Self::create_msaa_draw_image(extent_3d, context.clone(), &mut allocator)?;
-        let resolve_image = Self::create_resolve_image(extent_3d, context.clone(), &mut allocator)?;
-        let depth_image = Self::create_depth_image(extent_3d, context.clone(), &mut allocator)?;
+            Self::create_msaa_draw_image(extent_3d, context.clone(), &mut allocator.lock())?;
+        let resolve_image =
+            Self::create_resolve_image(extent_3d, context.clone(), &mut allocator.lock())?;
+        let depth_image =
+            Self::create_depth_image(extent_3d, context.clone(), &mut allocator.lock())?;
 
         Ok(Self {
-            allocator,
             depth_image,
             resolve_image,
             msaa_draw_image,
@@ -193,14 +187,15 @@ impl Swapchain {
                 .swapchain_extension
                 .destroy_swapchain(self.handle, None);
 
+            let mut allocator = &self.context.allocator;
             self.context
-                .destroy_image(&mut self.allocator, &mut self.msaa_draw_image);
+                .destroy_image(&mut allocator.lock(), &mut self.msaa_draw_image);
 
             self.context
-                .destroy_image(&mut self.allocator, &mut self.resolve_image);
+                .destroy_image(&mut allocator.lock(), &mut self.resolve_image);
 
             self.context
-                .destroy_image(&mut self.allocator, &mut self.depth_image);
+                .destroy_image(&mut allocator.lock(), &mut self.depth_image);
 
             self.handle = new_swapchain;
             self.images = self
@@ -223,13 +218,15 @@ impl Swapchain {
                 height: self.extent.height,
                 depth: 1,
             };
-            self.msaa_draw_image =
-                Self::create_msaa_draw_image(extent_3d, self.context.clone(), &mut self.allocator)?;
+            self.msaa_draw_image = Self::create_msaa_draw_image(
+                extent_3d,
+                self.context.clone(),
+                &mut allocator.lock(),
+            )?;
             self.resolve_image =
-                Self::create_resolve_image(extent_3d, self.context.clone(), &mut self.allocator)?;
+                Self::create_resolve_image(extent_3d, self.context.clone(), &mut allocator.lock())?;
             self.depth_image =
-                Self::create_depth_image(extent_3d, self.context.clone(), &mut self.allocator)?;
-
+                Self::create_depth_image(extent_3d, self.context.clone(), &mut allocator.lock())?;
         }
 
         Ok(())
@@ -266,7 +263,7 @@ impl Swapchain {
                 | vk::ImageUsageFlags::COLOR_ATTACHMENT,
             vk::ImageAspectFlags::COLOR,
             vk::SampleCountFlags::TYPE_1,
-            1
+            1,
         )
     }
 
@@ -285,7 +282,7 @@ impl Swapchain {
                 | vk::ImageUsageFlags::COLOR_ATTACHMENT,
             vk::ImageAspectFlags::COLOR,
             context.msaa_samples.0,
-            1
+            1,
         )
     }
 
@@ -360,14 +357,15 @@ impl Drop for Swapchain {
                 .swapchain_extension
                 .destroy_swapchain(self.handle, None);
 
+            let allocator = &self.context.allocator;
             self.context
-                .destroy_image(&mut self.allocator, &mut self.msaa_draw_image);
+                .destroy_image(&mut allocator.lock(), &mut self.msaa_draw_image);
 
             self.context
-                .destroy_image(&mut self.allocator, &mut self.resolve_image);
+                .destroy_image(&mut allocator.lock(), &mut self.resolve_image);
 
             self.context
-                .destroy_image(&mut self.allocator, &mut self.depth_image);
+                .destroy_image(&mut allocator.lock(), &mut self.depth_image);
         }
     }
 }

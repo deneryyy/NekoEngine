@@ -3,7 +3,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
-// 
+//
 //     http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
@@ -12,19 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::Result;
 use ash::vk;
-use parking_lot::Mutex;
 use std::sync::Arc;
 use tracing::info;
-
-use gpu_allocator::vulkan::Allocator as GpuAllocator;
 
 use crate::{
     gpu::context::{AllocatedBuffer, RenderingContext},
     resources::data::{ModelVertex, SkinVertex},
 };
-use offset_allocator::{Allocation, Allocator as OffsetAllocator, ext::min_allocator_size};
+use offset_allocator::Allocator as OffsetAllocator;
 
 pub const VERTEX_SIZE: u64 = std::mem::size_of::<ModelVertex>() as u64;
 pub const INDEX_SIZE: u64 = std::mem::size_of::<u32>() as u64;
@@ -38,102 +35,34 @@ pub struct BufferPage {
     address: Option<vk::DeviceAddress>,
     allocator: offset_allocator::Allocator,
     buffer: AllocatedBuffer,
-    gpu_allocator: Arc<Mutex<GpuAllocator>>,
     context: Arc<RenderingContext>,
-}
-
-pub enum PoolKind {
-    VERTEX,
-    INDEX,
-    SKIN,
-}
-
-#[derive(Clone, Copy)]
-pub struct PoolAlloc {
-    pub page: u32,
-    pub alloc: offset_allocator::Allocation,
-    pub units: u32,
-}
-
-pub struct TypedPool {
-    unit_size: u64,
-    page_units: u32,
-    pages: Vec<BufferPage>,
-    allocator: Arc<Mutex<GpuAllocator>>,
-    context: Arc<RenderingContext>,
-}
-
-pub struct GeometryPool {
-    pub vertices: TypedPool,
-    pub indices: TypedPool,
-    pub skins: TypedPool,
 }
 
 impl BufferPage {
-    pub fn vertex(
-        context: Arc<RenderingContext>,
-        allocator: Arc<Mutex<GpuAllocator>>,
-        unit_size: u64,
-        capacity: u32,
-    ) -> Result<Self> {
+    pub fn vertex(context: Arc<RenderingContext>, unit_size: u64, capacity: u32) -> Result<Self> {
         let usage = vk::BufferUsageFlags::STORAGE_BUFFER
             | vk::BufferUsageFlags::TRANSFER_DST
             | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
             | vk::BufferUsageFlags::VERTEX_BUFFER;
 
-        Self::new(
-            context,
-            allocator,
-            "Vertex page",
-            unit_size,
-            capacity,
-            usage,
-            true,
-        )
+        Self::new(context, "Vertex page", unit_size, capacity, usage, true)
     }
 
-    pub fn index(
-        context: Arc<RenderingContext>,
-        allocator: Arc<Mutex<GpuAllocator>>,
-        unit_size: u64,
-        capacity: u32,
-    ) -> Result<Self> {
+    pub fn index(context: Arc<RenderingContext>, unit_size: u64, capacity: u32) -> Result<Self> {
         let usage = vk::BufferUsageFlags::INDEX_BUFFER | vk::BufferUsageFlags::TRANSFER_DST;
-        Self::new(
-            context,
-            allocator,
-            "Index page",
-            unit_size,
-            capacity,
-            usage,
-            false,
-        )
+        Self::new(context, "Index page", unit_size, capacity, usage, false)
     }
 
-    pub fn skin(
-        context: Arc<RenderingContext>,
-        allocator: Arc<Mutex<GpuAllocator>>,
-        unit_size: u64,
-        capacity: u32,
-    ) -> Result<Self> {
+    pub fn skin(context: Arc<RenderingContext>, unit_size: u64, capacity: u32) -> Result<Self> {
         let usage = vk::BufferUsageFlags::STORAGE_BUFFER
             | vk::BufferUsageFlags::TRANSFER_DST
             | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS;
 
-        Self::new(
-            context,
-            allocator,
-            "Skin page",
-            unit_size,
-            capacity,
-            usage,
-            true,
-        )
+        Self::new(context, "Skin page", unit_size, capacity, usage, true)
     }
 
     fn new(
         context: Arc<RenderingContext>,
-        gpu: Arc<Mutex<GpuAllocator>>,
         name: &str,
         unit_size: u64,
         capacity: u32,
@@ -145,9 +74,11 @@ impl BufferPage {
             name,
             unit_size * capacity as u64
         );
+
+        let allocator = &context.allocator;
         let buffer = context.create_buffer(
             name,
-            &mut gpu.lock(),
+            &mut allocator.lock(),
             capacity as u64 * unit_size,
             usage,
             gpu_allocator::MemoryLocation::GpuOnly,
@@ -166,7 +97,6 @@ impl BufferPage {
             unit_size,
             allocator: OffsetAllocator::new(capacity),
             buffer,
-            gpu_allocator: gpu,
             context,
         })
     }
@@ -186,9 +116,23 @@ impl BufferPage {
 
 impl Drop for BufferPage {
     fn drop(&mut self) {
+        let allocator = &self.context.allocator;
         self.context
-            .destroy_buffer(&mut self.gpu_allocator.lock(), &mut self.buffer);
+            .destroy_buffer(&mut allocator.lock(), &mut self.buffer);
     }
+}
+
+pub enum PoolKind {
+    VERTEX,
+    INDEX,
+    SKIN,
+}
+
+#[derive(Clone, Copy)]
+pub struct PoolAlloc {
+    pub page: u32,
+    pub alloc: offset_allocator::Allocation,
+    pub units: u32,
 }
 
 impl PoolAlloc {
@@ -197,18 +141,19 @@ impl PoolAlloc {
     }
 }
 
+pub struct TypedPool {
+    unit_size: u64,
+    page_units: u32,
+    pages: Vec<BufferPage>,
+    context: Arc<RenderingContext>,
+}
+
 impl TypedPool {
-    fn new(
-        context: Arc<RenderingContext>,
-        allocator: Arc<Mutex<GpuAllocator>>,
-        unit_size: u64,
-        page_units: u32,
-    ) -> Self {
+    fn new(context: Arc<RenderingContext>, unit_size: u64, page_units: u32) -> Self {
         Self {
             unit_size,
             page_units,
             pages: Vec::new(),
-            allocator,
             context,
         }
     }
@@ -226,21 +171,9 @@ impl TypedPool {
         // No room: add a page (oversized meshes get a dedicated page of exactly their size)
         let cap = units.max(self.page_units);
         let page = match kind {
-            PoolKind::VERTEX => BufferPage::vertex(
-                self.context.clone(),
-                self.allocator.clone(),
-                VERTEX_SIZE,
-                cap,
-            )?,
-            PoolKind::INDEX => BufferPage::index(
-                self.context.clone(),
-                self.allocator.clone(),
-                INDEX_SIZE,
-                cap,
-            )?,
-            PoolKind::SKIN => {
-                BufferPage::skin(self.context.clone(), self.allocator.clone(), SKIN_SIZE, cap)?
-            }
+            PoolKind::VERTEX => BufferPage::vertex(self.context.clone(), VERTEX_SIZE, cap)?,
+            PoolKind::INDEX => BufferPage::index(self.context.clone(), INDEX_SIZE, cap)?,
+            PoolKind::SKIN => BufferPage::skin(self.context.clone(), SKIN_SIZE, cap)?,
         };
         self.pages.push(page);
         let i = self.pages.len() - 1;
@@ -276,25 +209,18 @@ impl TypedPool {
     }
 }
 
+pub struct GeometryPool {
+    pub vertices: TypedPool,
+    pub indices: TypedPool,
+    pub skins: TypedPool,
+}
+
 impl GeometryPool {
-    pub fn new(
-        context: Arc<RenderingContext>,
-        allocator: Arc<Mutex<GpuAllocator>>,
-    ) -> Result<Self> {
+    pub fn new(context: Arc<RenderingContext>) -> Result<Self> {
         Ok(Self {
-            vertices: TypedPool::new(
-                context.clone(),
-                allocator.clone(),
-                VERTEX_SIZE,
-                VERTEX_PAGE_UNITS,
-            ),
-            indices: TypedPool::new(
-                context.clone(),
-                allocator.clone(),
-                INDEX_SIZE,
-                INDEX_PAGE_UNITS,
-            ),
-            skins: TypedPool::new(context, allocator, SKIN_SIZE, SKIN_PAGE_UNITS),
+            vertices: TypedPool::new(context.clone(), VERTEX_SIZE, VERTEX_PAGE_UNITS),
+            indices: TypedPool::new(context.clone(), INDEX_SIZE, INDEX_PAGE_UNITS),
+            skins: TypedPool::new(context, SKIN_SIZE, SKIN_PAGE_UNITS),
         })
     }
 }

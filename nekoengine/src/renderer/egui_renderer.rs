@@ -23,7 +23,7 @@ use winit::{event::WindowEvent, window::Window};
 
 use crate::{
     gpu::context::RenderingContext,
-    renderer::{self, Frame, ToonParamsUniformBufferObject, swapchain::Swapchain},
+    renderer::{self, ToonParams, swapchain::Swapchain},
 };
 
 pub struct EguiRenderer {
@@ -33,7 +33,7 @@ pub struct EguiRenderer {
     pub tonemap_mode: u32,
     pub mod_depth: f32,
     pub mix_mod: f32,
-    pub toon_params: ToonParamsUniformBufferObject,
+    pub toon_params: ToonParams,
     show_settings: bool,
     textures_to_free: HashSet<TextureId>,
     pub egui_ctx: Context,
@@ -95,7 +95,7 @@ impl EguiRenderer {
             tonemap_mode: 1,
             mod_depth: 1.0,
             mix_mod: 1.0,
-            toon_params: ToonParamsUniformBufferObject {
+            toon_params: ToonParams {
                 shadow_tint: glam::Vec4::from_array([0.6, 0.55, 0.8, 1.0]),
                 light_color: glam::Vec4::from_array([1.0, 1.0, 1.0, 0.1]),
                 step_threshold: 0.5,

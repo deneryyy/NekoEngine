@@ -3,7 +3,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
-// 
+//
 //     http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software:w
@@ -13,6 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::mem::ManuallyDrop;
 use std::{collections::HashSet, sync::Arc};
 
 use anyhow::{Context, Ok, Result};
@@ -21,10 +22,12 @@ use ash::vk::{
     self, BufferCreateInfo, CommandBufferUsageFlags, PipelineDepthStencilStateCreateInfo,
     RenderingAttachmentInfo,
 };
+use gpu_allocator::vulkan::AllocatorCreateDesc;
 use gpu_allocator::{
     MemoryLocation,
     vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator},
 };
+use parking_lot::Mutex;
 use std::ffi::{CStr, c_void};
 use tracing::info;
 use winit::{
@@ -80,6 +83,7 @@ pub struct RenderingContext {
     pub queues: Vec<vk::Queue>,
     pub swapchain_extension: ash::khr::swapchain::Device,
     pub device: ash::Device,
+    pub allocator: Mutex<ManuallyDrop<Allocator>>,
     pub queue_family_indices: HashSet<u32>,
     pub queue_families: QueueFamilies,
     pub physical_device: PhysicalDevice,
@@ -378,6 +382,15 @@ impl RenderingContext {
                 .map(|index| device.get_device_queue(*index, 0))
                 .collect::<Vec<_>>();
 
+            let allocator = Mutex::new(ManuallyDrop::new(Allocator::new(&AllocatorCreateDesc {
+                instance: instance.clone(),
+                device: device.clone(),
+                physical_device: physical_device.handle,
+                debug_settings: Default::default(),
+                buffer_device_address: true,
+                allocation_sizes: Default::default(),
+            })?));
+
             Ok(Self {
                 push_descriptor_loader,
                 msaa_samples: (samples, samples_num),
@@ -385,6 +398,7 @@ impl RenderingContext {
                 queues,
                 swapchain_extension,
                 device,
+                allocator,
                 queue_family_indices,
                 queue_families,
                 physical_device,
@@ -463,7 +477,6 @@ impl RenderingContext {
             Ok(AllocatedBuffer { buffer, allocation })
         }
     }
-
 
     pub fn create_image(
         &self,
@@ -1025,8 +1038,13 @@ impl RenderingContext {
 impl Drop for RenderingContext {
     fn drop(&mut self) {
         unsafe {
+            let _ = self.device.device_wait_idle();
+
             self.surface_extension
                 .destroy_surface(self.surface.handle, None);
+
+            ManuallyDrop::drop(&mut self.allocator.lock());
+
             self.device.destroy_device(None);
             if let Some((loader, messenger)) = self.debug_messenger.take() {
                 loader.destroy_debug_utils_messenger(messenger, None);

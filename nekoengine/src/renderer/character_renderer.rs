@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::sync::Arc;
+use std::{mem::ManuallyDrop, sync::Arc};
 
 use anyhow::Result;
 use ash::vk;
@@ -57,14 +57,12 @@ pub struct CharacterRenderer {
     pub character_pipeline: vk::Pipeline,
     pub character_pipeline_layout: vk::PipelineLayout,
     pub resources: Arc<Mutex<Resources>>,
-    pub allocator: Arc<Mutex<Allocator>>,
     pub context: Arc<RenderingContext>,
 }
 
 impl CharacterRenderer {
     pub fn new(
         context: Arc<RenderingContext>,
-        allocator: Arc<Mutex<Allocator>>,
         resources: Arc<Mutex<Resources>>,
         swapchain: &Swapchain,
         frame_set_layout: vk::DescriptorSetLayout,
@@ -133,7 +131,6 @@ impl CharacterRenderer {
             character_pipeline,
             character_pipeline_layout,
             resources,
-            allocator,
             context,
         })
     }
