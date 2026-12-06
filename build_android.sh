@@ -1,1 +1,0 @@
-cargo apk build -p nekohazard-android --lib

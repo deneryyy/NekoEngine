@@ -9,7 +9,7 @@ A minimalistic game engine built in rust for stylized rendering with Vulkan back
 - [x] Clustered Forward+
 - [x] Cascaded shadow maps for directional light, and shadow mapping for spot lights.
 - [x] MSAA support
-- [x] PBR neutral tone mapping
+- [x] PBR neutral/AgX tone mapping
 - [x] Toon shading with Blinn-Phong
 - [ ] Transparency
 - [ ] Simplified PBR
@@ -38,6 +38,14 @@ A minimalistic game engine built in rust for stylized rendering with Vulkan back
 - [ ] Save system
 - [ ] Editor
 
+## Building
+To build the engine and execute the demo run:
+```
+cargo run
+```
+
+## License
+This project is licensed under the Apache License, Version 2.0. See the [LICENSE](LICENSE) file for the full license text.
 
 
 
