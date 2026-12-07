@@ -3,7 +3,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
-// 
+//
 //     http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
@@ -12,17 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{mem::ManuallyDrop, sync::Arc};
+use std::sync::Arc;
 
 use anyhow::Result;
 use ash::vk;
-use gpu_allocator::vulkan::Allocator;
 use parking_lot::Mutex;
 
 use crate::{
-    gpu::context::RenderingContext,
-    renderer::{Frame, RenderFrame, swapchain::Swapchain},
-    resources::{self, Resources, data::ModelVertex},
+    gpu::context::{AllocatedImage, RenderingContext}, renderer::{Frame, RenderFrame, render_graph::ImageResource, swapchain::Swapchain}, resources::{self, Resources},
 };
 
 #[repr(C, align(16))]
@@ -64,7 +61,8 @@ impl CharacterRenderer {
     pub fn new(
         context: Arc<RenderingContext>,
         resources: Arc<Mutex<Resources>>,
-        swapchain: &Swapchain,
+        msaa_color: &AllocatedImage,
+        depth: &AllocatedImage,
         frame_set_layout: vk::DescriptorSetLayout,
         lighting_set_layout: vk::DescriptorSetLayout,
         skin_set_layout: vk::DescriptorSetLayout,
@@ -94,21 +92,27 @@ impl CharacterRenderer {
         };
 
         let character_shader = resources::load_shader_module(
-            include_bytes!(concat!(env!("OUT_DIR"), "/res/compiled_shaders/character.vert.spv")),
+            include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/res/compiled_shaders/character.vert.spv"
+            )),
             &context.device,
         )?;
 
         let fragment_shader = resources::load_shader_module(
-            include_bytes!(concat!(env!("OUT_DIR"), "/res/compiled_shaders/character.frag.spv")),
+            include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/res/compiled_shaders/character.frag.spv"
+            )),
             &context.device,
         )?;
 
         let character_pipeline = context.create_graphics_pipeline(
             vk::Extent2D::default()
-                .width(swapchain.msaa_draw_image.extent.width)
-                .height(swapchain.msaa_draw_image.extent.height),
-            Some(swapchain.msaa_draw_image.image_format),
-            Some(swapchain.depth_image.image_format),
+                .width(msaa_color.extent.width)
+                .height(msaa_color.extent.height),
+            Some(msaa_color.image_format),
+            Some(depth.image_format),
             character_shader,
             fragment_shader,
             character_pipeline_layout,
@@ -138,7 +142,9 @@ impl CharacterRenderer {
     pub fn record_commands(
         &self,
         frame: &Frame,
-        swapchain: &Swapchain,
+        msaa_color: ImageResource,
+        depth: ImageResource,
+        extent: vk::Extent2D,
         texture_set: vk::DescriptorSet,
         render_frame: &RenderFrame,
     ) {
@@ -146,12 +152,12 @@ impl CharacterRenderer {
         unsafe {
             self.context.begin_rendering(
                 frame.command_buffer,
-                Some(swapchain.msaa_draw_image.image_view),
-                Some(swapchain.depth_image.image_view),
+                Some(msaa_color.view),
+                Some(depth.view),
                 vk::ClearColorValue {
                     float32: [0.0, 0.0, 0.0, 1.0],
                 },
-                vk::Rect2D::default().extent(swapchain.extent),
+                vk::Rect2D::default().extent(extent),
                 None,
                 vk::AttachmentLoadOp::CLEAR,
             );
@@ -160,8 +166,8 @@ impl CharacterRenderer {
                 frame.command_buffer,
                 0,
                 &[vk::Viewport::default()
-                    .width(swapchain.extent.width as f32)
-                    .height(swapchain.extent.height as f32)
+                    .width(extent.width as f32)
+                    .height(extent.height as f32)
                     .min_depth(0.0)
                     .max_depth(1.0)],
             );
@@ -169,7 +175,7 @@ impl CharacterRenderer {
             self.context.device.cmd_set_scissor(
                 frame.command_buffer,
                 0,
-                &[vk::Rect2D::default().extent(swapchain.extent)],
+                &[vk::Rect2D::default().extent(extent)],
             );
 
             self.context.device.cmd_bind_pipeline(

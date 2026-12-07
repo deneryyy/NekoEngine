@@ -22,12 +22,11 @@ use bevy_ecs::{
     system::{Query, Res, ResMut, Single},
 };
 use glam::Mat4;
-use gpu_allocator::vulkan::Allocator;
 use parking_lot::Mutex;
 use winit::window::Window;
 
 use crate::{
-    Assets, Time, WindowSize, add_pass,
+    Assets, RendererState, Time, WindowSize, add_pass,
     gpu::{
         context::{AllocatedBuffer, AllocatedImage, RenderingContext},
         descriptor::{
@@ -104,14 +103,6 @@ pub struct RenderInstance {
     pub skin_offsets: Vec<u32>,
 }
 
-pub struct SceneTargets {
-    pub msaa_color: AllocatedImage,
-    pub depth: AllocatedImage,
-    pub color: AllocatedImage,
-    pub extent: vk::Extent2D,
-    pub generation: u32,
-}
-
 pub struct Frame {
     lighting_set: vk::DescriptorSet,
     frame_set: vk::DescriptorSet,
@@ -155,6 +146,132 @@ pub struct ToonParams {
     pub _pad: f32,
 }
 
+struct SpotCand {
+    score: f32,
+    light_idx: usize,
+    pos: glam::Vec3,
+    dir: glam::Vec3,
+    outer: f32,
+    range: f32,
+}
+
+pub struct SceneTargets {
+    pub msaa_color: AllocatedImage,
+    pub depth: AllocatedImage,
+    pub resolve: AllocatedImage,
+    pub extent: vk::Extent2D,
+    pub generation: u32,
+}
+
+impl SceneTargets {
+    pub fn new(context: Arc<RenderingContext>, extent: vk::Extent2D) -> Result<Self> {
+        let extent_3d = vk::Extent3D {
+            width: extent.width,
+            height: extent.height,
+            depth: 1,
+        };
+        let msaa_color = Self::create_msaa_color(context.clone(), extent_3d)?;
+
+        let depth = Self::create_depth(context.clone(), extent_3d)?;
+
+        let resolve = Self::create_resolve(context, extent_3d)?;
+
+        Ok(Self {
+            msaa_color,
+            depth,
+            resolve,
+            extent,
+            generation: 0,
+        })
+    }
+
+    pub fn resize(&mut self, context: Arc<RenderingContext>, extent: vk::Extent2D) -> Result<()> {
+        unsafe {
+            context.device.device_wait_idle()?;
+        }
+
+        let extent_3d = vk::Extent3D {
+            width: extent.width,
+            height: extent.height,
+            depth: 1,
+        };
+
+        let allocator = &context.allocator;
+        context.destroy_image(&mut allocator.lock(), &mut self.msaa_color);
+        context.destroy_image(&mut allocator.lock(), &mut self.depth);
+        context.destroy_image(&mut allocator.lock(), &mut self.resolve);
+
+        self.msaa_color = Self::create_msaa_color(context.clone(), extent_3d)?;
+        self.depth = Self::create_depth(context.clone(), extent_3d)?;
+        self.resolve = Self::create_resolve(context.clone(), extent_3d)?;
+        self.generation += 1;
+        self.extent = extent;
+        Ok(())
+    }
+
+    pub fn destroy(&mut self, context: Arc<RenderingContext>) {
+        let allocator = &context.allocator;
+        context.destroy_image(&mut allocator.lock(), &mut self.msaa_color);
+        context.destroy_image(&mut allocator.lock(), &mut self.depth);
+        context.destroy_image(&mut allocator.lock(), &mut self.resolve);
+    }
+
+    fn create_msaa_color(
+        context: Arc<RenderingContext>,
+        extent: vk::Extent3D,
+    ) -> Result<AllocatedImage> {
+        let allocator = &context.allocator;
+
+        context.create_image(
+            &mut allocator.lock(),
+            extent,
+            vk::Format::R16G16B16A16_SFLOAT,
+            vk::ImageUsageFlags::TRANSFER_SRC
+                | vk::ImageUsageFlags::TRANSFER_DST
+                | vk::ImageUsageFlags::SAMPLED
+                | vk::ImageUsageFlags::COLOR_ATTACHMENT,
+            vk::ImageAspectFlags::COLOR,
+            context.msaa_samples.0,
+            1,
+        )
+    }
+
+    fn create_depth(
+        context: Arc<RenderingContext>,
+        extent: vk::Extent3D,
+    ) -> Result<AllocatedImage> {
+        let allocator = &context.allocator;
+        context.create_image(
+            &mut allocator.lock(),
+            extent,
+            vk::Format::D32_SFLOAT,
+            vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
+            vk::ImageAspectFlags::DEPTH,
+            context.msaa_samples.0,
+            1,
+        )
+    }
+
+    fn create_resolve(
+        context: Arc<RenderingContext>,
+        extent: vk::Extent3D,
+    ) -> Result<AllocatedImage> {
+        let allocator = &context.allocator;
+        context.create_image(
+            &mut allocator.lock(),
+            extent,
+            vk::Format::R16G16B16A16_UNORM,
+            vk::ImageUsageFlags::TRANSFER_SRC
+                | vk::ImageUsageFlags::TRANSFER_DST
+                | vk::ImageUsageFlags::STORAGE
+                | vk::ImageUsageFlags::COLOR_ATTACHMENT,
+            vk::ImageAspectFlags::COLOR,
+            vk::SampleCountFlags::TYPE_1,
+            1,
+        )
+    }
+}
+
 pub struct Renderer {
     post_process: PostProcessing,
     cluster_culler: ClusterCuller,
@@ -172,18 +289,11 @@ pub struct Renderer {
     render_finished_semaphores: Vec<vk::Semaphore>,
     frame_number: usize,
     frames: Vec<Frame>,
-    swapchain: Swapchain,
+    requested_extent: vk::Extent2D,
+    targets: SceneTargets,
+    pub swapchain: Swapchain,
     resources: Arc<Mutex<Resources>>,
     context: Arc<RenderingContext>,
-}
-
-struct SpotCand {
-    score: f32,
-    light_idx: usize,
-    pos: glam::Vec3,
-    dir: glam::Vec3,
-    outer: f32,
-    range: f32,
 }
 
 impl Renderer {
@@ -523,7 +633,9 @@ impl Renderer {
                 });
             }
 
-            let egui_renderer = EguiRenderer::new(window.clone(), context.clone(), &swapchain)?;
+            let targets = SceneTargets::new(context.clone(), swapchain.extent)?;
+            let egui_renderer =
+                EguiRenderer::new(window.clone(), context.clone(), &targets.resolve)?;
 
             let (texture_set, texture_set_layout) = {
                 let res = resources.lock();
@@ -537,20 +649,19 @@ impl Renderer {
                 skin_descriptors.skin_set_layout,
                 skin_descriptors.skin_set,
             )?;
-            let shadow_sampler = unsafe {
-                context.device.create_sampler(
-                    &vk::SamplerCreateInfo::default()
-                        .mag_filter(vk::Filter::LINEAR)
-                        .min_filter(vk::Filter::LINEAR)
-                        .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_BORDER)
-                        .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_BORDER)
-                        .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_BORDER)
-                        .border_color(vk::BorderColor::FLOAT_OPAQUE_WHITE) // outside the map = lit
-                        .compare_enable(true)
-                        .compare_op(vk::CompareOp::LESS_OR_EQUAL),
-                    None,
-                )?
-            };
+            let shadow_sampler = context.device.create_sampler(
+                &vk::SamplerCreateInfo::default()
+                    .mag_filter(vk::Filter::LINEAR)
+                    .min_filter(vk::Filter::LINEAR)
+                    .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_BORDER)
+                    .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_BORDER)
+                    .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_BORDER)
+                    .border_color(vk::BorderColor::FLOAT_OPAQUE_WHITE) // outside the map = lit
+                    .compare_enable(true)
+                    .compare_op(vk::CompareOp::LESS_OR_EQUAL),
+                None,
+            )?;
+
             for f in &frames {
                 DescriptorWriter::new()
                     .image(
@@ -573,7 +684,7 @@ impl Renderer {
             }
 
             let cluster_culler = ClusterCuller::new(context.clone(), lighting_set_layout)?;
-            let post_process = PostProcessing::new(context.clone(), &swapchain)?;
+            let post_process = PostProcessing::new(context.clone(), &targets)?;
 
             Ok(Self {
                 post_process,
@@ -583,7 +694,8 @@ impl Renderer {
                 character_renderer: CharacterRenderer::new(
                     context.clone(),
                     resources.clone(),
-                    &swapchain,
+                    &targets.msaa_color,
+                    &targets.depth,
                     frame_set_layout,
                     lighting_set_layout,
                     skin_descriptors.skin_set_layout,
@@ -600,6 +712,8 @@ impl Renderer {
                 render_finished_semaphores,
                 frame_number: 0,
                 frames,
+                requested_extent: swapchain.extent,
+                targets,
                 swapchain,
                 resources,
                 context,
@@ -609,8 +723,11 @@ impl Renderer {
 
     pub fn resize(&mut self) -> Result<()> {
         self.swapchain.resize()?;
-        self.post_process.resize(&self.swapchain);
         Ok(())
+    }
+
+    pub fn set_scene_extent(&mut self, extent: vk::Extent2D) {
+        self.requested_extent = extent;
     }
 
     pub fn extract_instances(
@@ -661,6 +778,7 @@ impl Renderer {
     pub fn extract_camera(
         q: Query<(&Camera, &Transform)>,
         window_size: Res<WindowSize>,
+        renderer_state: Res<RendererState>,
         mut out: ResMut<ExtractedFrame>,
     ) {
         let _s = tracy_client::span!("extract_camera");
@@ -674,7 +792,10 @@ impl Renderer {
             camera.fov_y = cam.fov_y;
             camera.near = cam.near;
             camera.far = cam.far;
-            camera.aspect = window_size.width as f32 / window_size.height as f32;
+            {
+                let r_ = &mut renderer_state.renderer.lock();
+                camera.aspect = r_.targets.extent.width as f32 / r_.targets.extent.height as f32;
+            }
             camera.update_camera_vectors();
         }
     }
@@ -823,7 +944,7 @@ impl Renderer {
 
     fn upload_uniform_buffers(
         render_frame: &RenderFrame,
-        swapchain: &Swapchain,
+        scene_targets: &SceneTargets,
         frame: &Frame,
         egui: &EguiRenderer,
     ) {
@@ -831,7 +952,7 @@ impl Renderer {
         unsafe {
             let mut proj = glam::Mat4::perspective_rh(
                 render_frame.camera.fov_y.to_radians(),
-                swapchain.extent.width as f32 / swapchain.extent.height as f32,
+                scene_targets.extent.width as f32 / scene_targets.extent.height as f32,
                 render_frame.camera.near,
                 render_frame.camera.far,
             );
@@ -868,8 +989,8 @@ impl Renderer {
                 view,
                 inv_proj: proj.inverse(),
                 screen_size: glam::Vec2::new(
-                    swapchain.msaa_draw_image.extent.width as f32,
-                    swapchain.msaa_draw_image.extent.height as f32,
+                    scene_targets.extent.width as f32,
+                    scene_targets.extent.height as f32,
                 ),
                 near: render_frame.camera.near,
                 far: render_frame.camera.far,
@@ -996,9 +1117,17 @@ impl Renderer {
 
             if self.swapchain.is_dirty {
                 self.swapchain.resize()?;
-                self.post_process.resize(&self.swapchain);
                 self.swapchain.is_dirty = false;
                 return Ok(());
+            }
+
+            if self.targets.extent != self.requested_extent
+                && self.requested_extent.width > 0
+                && self.requested_extent.height > 0
+            {
+                self.targets
+                    .resize(self.context.clone(), self.requested_extent)?;
+                self.post_process.resize(&self.targets);
             }
 
             let Some(image_index) = self
@@ -1023,12 +1152,7 @@ impl Renderer {
             self.gpu_profiler
                 .begin_frame(&self.context.device, frame.command_buffer, frame_index);
 
-            Self::upload_uniform_buffers(
-                &render_frame,
-                &self.swapchain,
-                frame,
-                &self.egui_renderer,
-            );
+            Self::upload_uniform_buffers(&render_frame, &self.targets, frame, &self.egui_renderer);
 
             let mut graph = RenderGraph::new();
             let dir_shadow_map = graph.import_image(
@@ -1044,20 +1168,20 @@ impl Renderer {
                 ImportState::previous_frame(),
             );
             let msaa_color = graph.import_image(
-                self.swapchain.msaa_draw_image.image,
-                self.swapchain.msaa_draw_image.image_view,
+                self.targets.msaa_color.image,
+                self.targets.msaa_color.image_view,
                 vk::ImageAspectFlags::COLOR,
                 ImportState::previous_frame(),
             );
             let depth = graph.import_image(
-                self.swapchain.depth_image.image,
-                self.swapchain.depth_image.image_view,
+                self.targets.depth.image,
+                self.targets.depth.image_view,
                 vk::ImageAspectFlags::DEPTH,
                 ImportState::previous_frame(),
             );
             let resolve = graph.import_image(
-                self.swapchain.resolve_image.image,
-                self.swapchain.resolve_image.image_view,
+                self.targets.resolve.image,
+                self.targets.resolve.image_view,
                 vk::ImageAspectFlags::COLOR,
                 ImportState::previous_frame(),
             );
@@ -1099,7 +1223,6 @@ impl Renderer {
                 }
             );
 
-            let extent = self.swapchain.extent;
             add_pass!(
                 graph,
                 "characters",
@@ -1112,7 +1235,9 @@ impl Renderer {
                 |ctx| {
                     character_renderer.record_commands(
                         frame,
-                        &self.swapchain,
+                        ctx.images[2],
+                        ctx.images[3],
+                        self.targets.extent,
                         self.texture_descriptors,
                         render_frame,
                     );
@@ -1127,7 +1252,7 @@ impl Renderer {
                     b.use_image(resolve, ImageAccess::ComputeStorageWrite);
                 },
                 |ctx| {
-                    post_process.record_commands(frame, &self.swapchain);
+                    post_process.record_commands(frame, self.targets.extent);
                 }
             );
 
@@ -1141,7 +1266,7 @@ impl Renderer {
                             ctx.images[0].view,
                             ctx.cmd,
                             ctx.cmd_pool,
-                            extent,
+                            self.targets.extent,
                             self.context.queues[self.context.queue_families.graphics as usize],
                         )
                         .expect("Couldn't record egui renderer commands!");
@@ -1158,11 +1283,9 @@ impl Renderer {
                 |ctx| {
                     self.context.copy_image_to_image(
                         frame.command_buffer,
-                        self.swapchain.resolve_image.image,
-                        self.swapchain.images[image_index as usize],
-                        vk::Extent2D::default()
-                            .width(self.swapchain.resolve_image.extent.width)
-                            .height(self.swapchain.resolve_image.extent.height),
+                        ctx.images[0].image,
+                        ctx.images[1].image,
+                        self.targets.extent,
                         self.swapchain.extent,
                     );
                 }
@@ -1224,6 +1347,8 @@ impl Drop for Renderer {
         unsafe {
             self.context.device.device_wait_idle().unwrap();
 
+            self.targets.destroy(self.context.clone());
+
             self.render_finished_semaphores
                 .drain(..)
                 .for_each(|semaphore| {
@@ -1246,10 +1371,8 @@ impl Drop for Renderer {
                     .destroy_command_pool(frame.command_pool, None);
                 self.context
                     .destroy_buffer(&mut allocator.lock(), &mut frame.joint_buffer);
-                self.context.destroy_buffer(
-                    &mut allocator.lock(),
-                    &mut frame.toon_params_uniform_buffer,
-                );
+                self.context
+                    .destroy_buffer(&mut allocator.lock(), &mut frame.toon_params_uniform_buffer);
                 self.context
                     .destroy_buffer(&mut allocator.lock(), &mut frame.global_uniform_buffer);
                 self.context
@@ -1264,10 +1387,8 @@ impl Drop for Renderer {
                     &mut allocator.lock(),
                     &mut frame.post_process_uniform_buffer,
                 );
-                self.context.destroy_buffer(
-                    &mut allocator.lock(),
-                    &mut frame.cluster_indices_buffer,
-                );
+                self.context
+                    .destroy_buffer(&mut allocator.lock(), &mut frame.cluster_indices_buffer);
                 self.context.destroy_buffer(
                     &mut allocator.lock(),
                     &mut frame.lighting_params_uniform_buffer,

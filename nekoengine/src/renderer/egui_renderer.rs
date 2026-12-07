@@ -22,8 +22,7 @@ use egui_winit::State;
 use winit::{event::WindowEvent, window::Window};
 
 use crate::{
-    gpu::context::RenderingContext,
-    renderer::{self, ToonParams, swapchain::Swapchain},
+    gpu::context::{AllocatedImage, RenderingContext}, renderer::{self, ToonParams, swapchain::Swapchain},
 };
 
 pub struct EguiRenderer {
@@ -47,7 +46,7 @@ impl EguiRenderer {
     pub fn new(
         window: Arc<Window>,
         context: Arc<RenderingContext>,
-        swapchain: &Swapchain,
+        resolve: &AllocatedImage,
     ) -> Result<Self> {
         let egui_ctx = Context::default();
         let egui_winit = State::new(
@@ -72,7 +71,7 @@ impl EguiRenderer {
             )?;
 
             let render_mode = RenderMode::DynamicRendering(DynamicRendering {
-                color_attachment_format: swapchain.resolve_image.image_format,
+                color_attachment_format: resolve.image_format,
                 depth_attachment_format: None,
                 stencil_attachment_format: None,
             });

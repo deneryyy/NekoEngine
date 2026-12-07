@@ -196,7 +196,7 @@ pub struct Engine {
     hide_cursor: bool,
     last_frame: Instant,
     input_manager: Arc<InputManager>,
-    renderer: Renderer,
+    renderer: Arc<Mutex<Renderer>>,
     resources: Arc<Mutex<Resources>>,
     window: Arc<Window>,
     context: Arc<RenderingContext>,
@@ -298,7 +298,14 @@ impl Engine {
         app.run_startup();
         resources.lock().flush()?;
 
-        let renderer = Renderer::new(context.clone(), window.clone(), resources.clone())?;
+        let renderer = Arc::new(Mutex::new(Renderer::new(
+            context.clone(),
+            window.clone(),
+            resources.clone(),
+        )?));
+        app.insert_resource(RendererState {
+            renderer: renderer.clone(),
+        });
         let tracy_client = tracy_client::Client::start();
 
         Ok(Self {
@@ -320,15 +327,16 @@ impl Engine {
         device_id: winit::event::DeviceId,
         event: winit::event::DeviceEvent,
     ) -> Result<()> {
+        let renderer = self.renderer.lock();
         match event {
-            DeviceEvent::MouseMotion { delta } if !self.renderer.egui_renderer.wants_pointer() => {
+            DeviceEvent::MouseMotion { delta } if !renderer.egui_renderer.wants_pointer() => {
                 if self.hide_cursor {
                     let mut look = self.input_manager.mouse_look_delta.write();
                     look.0 += delta.0 as f32;
                     look.1 += delta.1 as f32;
                 }
             }
-            DeviceEvent::Key(event) if !self.renderer.egui_renderer.wants_keyboard() => {
+            DeviceEvent::Key(event) if !renderer.egui_renderer.wants_keyboard() => {
                 match event.physical_key {
                     PhysicalKey::Code(code) => match event.state {
                         ElementState::Pressed => {
@@ -368,7 +376,10 @@ impl Engine {
         window_id: winit::window::WindowId,
         event: winit::event::WindowEvent,
     ) -> Result<()> {
-        let consumed = self.renderer.egui_renderer.on_window_event(&event);
+        {
+            let renderer = &mut self.renderer.lock();
+            let consumed = renderer.egui_renderer.on_window_event(&event);
+        }
         match event {
             WindowEvent::CloseRequested => {
                 event_loop.exit();
@@ -377,10 +388,13 @@ impl Engine {
                 let mut res = self.app.world.resource_mut::<WindowSize>();
                 res.width = size.width;
                 res.height = size.height;
-                self.renderer.resize().unwrap();
+
+                let renderer = &mut self.renderer.lock();
+                renderer.resize().unwrap();
             }
             WindowEvent::ScaleFactorChanged { .. } => {
-                self.renderer.resize().unwrap();
+                let renderer = &mut self.renderer.lock();
+                renderer.resize().unwrap();
             }
             WindowEvent::RedrawRequested => {
                 let now = Instant::now();
@@ -388,14 +402,18 @@ impl Engine {
                 self.last_frame = now;
                 self.app.world.resource_mut::<Time>().dt = delta_time;
                 let render_frame = &mut self.app.world.resource_mut::<ExtractedFrame>().0;
-                render_frame.toon_ubo = self.renderer.egui_renderer.toon_params.clone();
+                {
+                    let renderer = &mut self.renderer.lock();
+                    render_frame.toon_ubo = renderer.egui_renderer.toon_params.clone();
+                }
                 {
                     let _s = tracy_client::span!("App tick");
                     self.app.tick();
                 }
                 {
                     let _s = tracy_client::span!("Render");
-                    self.renderer
+                    let renderer = &mut self.renderer.lock();
+                    renderer
                         .render(&self.app.world.resource::<ExtractedFrame>().0, delta_time)
                         .unwrap();
                 }
@@ -435,6 +453,11 @@ pub struct Input {
 #[derive(Resource)]
 pub struct Assets {
     pub assets: Arc<Mutex<Resources>>,
+}
+
+#[derive(Resource)]
+pub struct RendererState {
+    pub renderer: Arc<Mutex<Renderer>>,
 }
 
 #[derive(Resource)]

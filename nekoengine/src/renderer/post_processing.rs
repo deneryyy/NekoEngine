@@ -23,9 +23,7 @@ use crate::{
         descriptor::{
             DescriptorAllocator, DescriptorLayoutBuilder, DescriptorWriter, PoolSizeRatio,
         },
-    },
-    renderer::{Frame, swapchain::Swapchain},
-    resources,
+    }, renderer::{Frame, SceneTargets, swapchain::Swapchain}, resources,
 };
 
 pub struct PostProcessing {
@@ -55,7 +53,7 @@ pub struct PostProcessParams {
 }
 
 impl PostProcessing {
-    pub fn new(context: Arc<RenderingContext>, swapchain: &Swapchain) -> Result<Self> {
+    pub fn new(context: Arc<RenderingContext>, targets: &SceneTargets) -> Result<Self> {
         let ratios = Vec::from([
             PoolSizeRatio {
                 ty: vk::DescriptorType::SAMPLED_IMAGE,
@@ -102,7 +100,7 @@ impl PostProcessing {
                 0,
                 0,
                 vk::DescriptorType::SAMPLED_IMAGE,
-                swapchain.msaa_draw_image.image_view,
+                targets.msaa_color.image_view,
                 vk::Sampler::null(),
                 vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
             )
@@ -110,7 +108,7 @@ impl PostProcessing {
                 1,
                 0,
                 vk::DescriptorType::STORAGE_IMAGE,
-                swapchain.resolve_image.image_view,
+                targets.resolve.image_view,
                 vk::Sampler::null(),
                 vk::ImageLayout::GENERAL,
             )
@@ -186,13 +184,13 @@ impl PostProcessing {
         })
     }
 
-    pub fn resize(&self, swapchain: &Swapchain) {
+    pub fn resize(&self, targets: &SceneTargets) {
         DescriptorWriter::new()
             .image(
                 0,
                 0,
                 vk::DescriptorType::SAMPLED_IMAGE,
-                swapchain.msaa_draw_image.image_view,
+                targets.msaa_color.image_view,
                 vk::Sampler::null(),
                 vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
             )
@@ -200,14 +198,14 @@ impl PostProcessing {
                 1,
                 0,
                 vk::DescriptorType::STORAGE_IMAGE,
-                swapchain.resolve_image.image_view,
+                targets.resolve.image_view,
                 vk::Sampler::null(),
                 vk::ImageLayout::GENERAL,
             )
             .update(&self.context.device, self.post_process_set);
     }
 
-    pub fn record_commands(&self, frame: &Frame, swapchain: &Swapchain) {
+    pub fn record_commands(&self, frame: &Frame, extent: vk::Extent2D) {
         let _main = tracy_client::span!("post processing record commands");
         let device = &self.context.device;
         let cb = frame.command_buffer;
@@ -242,8 +240,8 @@ impl PostProcessing {
             device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, self.pipeline);
             device.cmd_dispatch(
                 cb,
-                swapchain.extent.width.div_ceil(8),
-                swapchain.extent.height.div_ceil(8),
+                extent.width.div_ceil(8),
+                extent.height.div_ceil(8),
                 1,
             );
         }

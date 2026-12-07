@@ -21,14 +21,12 @@ use bevy_ecs::{
 
 use glam::Vec3;
 use nekoengine::{
-    Assets, EngineSet, Input, Plugin, Time,
-    renderer::{
+    Assets, EngineSet, Input, Plugin, RendererState, Time, renderer::{
         GlobalTransform, ModelInstance, Transform, Visibility,
         camera::{Camera, CameraController},
         lighting::{DirectionalLight, PointLight, SpotLight},
         shadow_renderer::Shadow,
-    },
-    resources::{
+    }, resources::{
         animation::Animator,
         data::{AlphaMode, MaterialData, TextureData},
         gltf,
@@ -41,7 +39,7 @@ pub struct GamePlugin;
 impl Plugin for GamePlugin {
     fn build(&self, app: &mut nekoengine::App) {
         app.add_startup(spawn_world);
-        app.add_systems(player_controller.in_set(EngineSet::Game));
+        app.add_systems((player_controller, resize).in_set(EngineSet::Game));
     }
 }
 
@@ -185,6 +183,16 @@ pub fn spawn_world(mut commands: Commands, assets: Res<Assets>) -> Result<()> {
         GlobalTransform(glam::Mat4::IDENTITY),
     ));
     Ok(())
+}
+
+pub fn resize(renderer_state: Res<RendererState>) {
+    let renderer = renderer_state.renderer.clone();
+    let extent;
+    {
+        extent = renderer.lock().swapchain.extent;
+    }
+    let r_ = &mut renderer.lock();
+    r_.set_scene_extent(extent);
 }
 
 pub fn player_controller(
