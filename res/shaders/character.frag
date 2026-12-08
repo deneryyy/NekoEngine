@@ -27,8 +27,7 @@ layout(set = 0, binding = 0) uniform UniformBufferObject {
 } ubo;
 
 layout(set = 0, binding = 1) uniform ToonParams {
-    vec4  shadowTint;      // rgb = shadow color multiplier, a unused
-    vec4  lightColor;      // rgb = light color, a = ambient strength
+    vec4  shadowTint;      // rgb = shadow color multiplier, a ambient color
     float stepThreshold;   // where light turns to shadow (0..1)
     float stepSoftness;    // width of the transition band
     float rimPower;        // rim falloff sharpness
@@ -189,7 +188,7 @@ void main() {
     vec3 V = normalize(ubo.camPos.xyz - fragPos);
 
     // Ambient with tinted shadow color, once
-    vec3 color = albedo * toon.shadowTint.rgb * toon.lightColor.a;
+    vec3 color = albedo * toon.shadowTint.rgb * toon.shadowTint.a;
 
     if (lighting.dirDirection.w > 0.5) {
         vec3 L = normalize(lighting.dirDirection.xyz);

@@ -3,7 +3,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
-// 
+//
 //     http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
@@ -149,6 +149,7 @@ pub struct ImageResource {
     pub image: vk::Image,
     pub view: vk::ImageView,
     aspect: vk::ImageAspectFlags,
+    extent: vk::Extent3D,
     // tracked while compiling
     layout: vk::ImageLayout,
     last_stage: vk::PipelineStageFlags2,
@@ -165,7 +166,19 @@ struct Pass<'a> {
     name: &'static str,
     location: &'static SpanLocation,
     images: Vec<ImageUse>,
+    color: Option<ColorAttachment>,
     exec: Box<dyn FnOnce(&PassContext) + 'a>,
+}
+
+pub struct GraphResources {
+    pub scene_color: ImageId,
+    pub scene_color_view: vk::ImageView,
+    pub depth: ImageId,
+    pub backbuffer: ImageId,
+    pub scene_extent: vk::Extent2D,
+    pub swapchain_extent: vk::Extent2D,
+    pub frame_index: usize,
+    pub scene_generation: u32,
 }
 
 pub struct ImportState {
@@ -195,6 +208,7 @@ impl ImportState {
 pub struct RenderGraph<'a> {
     images: Vec<ImageResource>,
     passes: Vec<Pass<'a>>,
+    written_images: Vec<ImageId>,
 }
 
 pub struct PassContext<'a> {
@@ -209,6 +223,7 @@ impl<'a> RenderGraph<'a> {
         RenderGraph {
             images: Vec::new(),
             passes: Vec::new(),
+            written_images: Vec::new(),
         }
     }
 
@@ -216,6 +231,7 @@ impl<'a> RenderGraph<'a> {
         &mut self,
         image: vk::Image,
         view: vk::ImageView,
+        extent: vk::Extent3D,
         aspect: vk::ImageAspectFlags,
         s: ImportState,
     ) -> ImageId {
@@ -223,6 +239,7 @@ impl<'a> RenderGraph<'a> {
             image,
             view,
             aspect,
+            extent,
             layout: s.layout,
             last_stage: s.stage,
             last_access: s.access,
@@ -238,14 +255,29 @@ impl<'a> RenderGraph<'a> {
         setup: impl FnOnce(&mut PassBuilder),
         exec: impl FnOnce(&PassContext) + 'a,
     ) {
-        let mut b = PassBuilder { images: vec![] };
+        let mut b = PassBuilder {
+            images: vec![],
+            color: None,
+        };
         setup(&mut b);
+
+        for image in &b.images {
+            if image.access.info().is_write {
+                self.written_images.push(image.id.clone());
+            }
+        }
+
         self.passes.push(Pass {
             name,
             location,
             images: b.images,
+            color: b.color,
             exec: Box::new(exec),
         });
+    }
+
+    pub fn is_written(&self, image: ImageId) -> bool {
+        self.written_images.contains(&image)
     }
 
     pub fn execute(
@@ -318,6 +350,39 @@ impl<'a> RenderGraph<'a> {
                 image_resources.push(self.images[u.id.0 as usize]);
             }
 
+            if let Some(a) = &pass.color {
+                let r = &self.images[a.id.0 as usize];
+                let att = [vk::RenderingAttachmentInfo::default()
+                    .image_view(r.view)
+                    .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                    .load_op(a.load)
+                    .store_op(vk::AttachmentStoreOp::STORE)
+                    .clear_value(vk::ClearValue {
+                        color: vk::ClearColorValue { float32: a.clear },
+                    })];
+                let area = vk::Rect2D::default().extent(vk::Extent2D {
+                    width: r.extent.width,
+                    height: r.extent.height,
+                });
+                unsafe {
+                    device.cmd_begin_rendering(
+                        cmd,
+                        &vk::RenderingInfo::default()
+                            .render_area(area)
+                            .layer_count(1)
+                            .color_attachments(&att),
+                    );
+                    device.cmd_set_viewport(
+                        cmd,
+                        0,
+                        &[vk::Viewport::default()
+                            .width(r.extent.width as f32)
+                            .height(r.extent.height as f32)
+                            .max_depth(1.0)],
+                    );
+                    device.cmd_set_scissor(cmd, 0, &[area]);
+                }
+            }
             let ctx = PassContext {
                 device,
                 cmd,
@@ -325,11 +390,14 @@ impl<'a> RenderGraph<'a> {
                 images: &image_resources,
             };
             (pass.exec)(&ctx);
+            if pass.color.is_some() {
+                unsafe {
+                    device.cmd_end_rendering(cmd);
+                }
+            }
 
             profiler.end_zone(device, cmd, frame_index, z);
         }
-
-        // final transitions for imported resources (e.g. swapchain -> PRESENT) go here
     }
 }
 
@@ -340,11 +408,27 @@ macro_rules! add_pass {
     };
 }
 
+pub struct ColorAttachment {
+    id: ImageId,
+    load: vk::AttachmentLoadOp,
+    clear: [f32; 4],
+}
+
 pub struct PassBuilder {
     images: Vec<ImageUse>,
+    color: Option<ColorAttachment>,
 }
+
 impl PassBuilder {
     pub fn use_image(&mut self, id: ImageId, access: ImageAccess) {
         self.images.push(ImageUse { id, access });
+    }
+
+    pub fn color_attachment(&mut self, id: ImageId, load: vk::AttachmentLoadOp, clear: [f32; 4]) {
+        self.images.push(ImageUse {
+            id,
+            access: ImageAccess::ColorAttachmentWrite,
+        });
+        self.color = Some(ColorAttachment { id, load, clear });
     }
 }

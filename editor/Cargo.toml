@@ -6,5 +6,23 @@ edition.workspace = true
 [dependencies]
 nekoengine = { path = "../nekoengine" }
 anyhow = { workspace = true }
+ash = { workspace = true }
+gpu-allocator = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true } 
+tracing-tracy = { workspace = true }
+bevy_ecs = { workspace = true }
+bevy_state = { workspace = true } 
+glam = { workspace = true }
+egui = { workspace = true }
+egui-ash-renderer = { workspace = true }
+egui-winit = { workspace = true }
+egui_tiles = { workspace = true }
+winit = { workspace = true }
+tracy-client = { workspace = true }
+parking_lot = { workspace = true }
+
+[build-dependencies]
+anyhow = { workspace = true }
+fs_extra = { workspace = true }
+glob = { workspace = true }

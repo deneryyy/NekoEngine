@@ -39,9 +39,13 @@ A minimalistic game engine built in rust for stylized rendering with Vulkan back
 - [ ] Editor
 
 ## Building
-To build the engine and execute the demo run:
+To build the engine and run the editor:
 ```
 cargo run
+```
+To run the playable demo scene:
+```
+cargo run --package nekoengine-demo-desktop
 ```
 
 ## License

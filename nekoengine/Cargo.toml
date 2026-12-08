@@ -15,19 +15,13 @@ tracing-subscriber = { workspace = true }
 winit = { workspace = true }
 image = { workspace = true }
 rayon = { workspace = true }
-crossbeam-channel = { workspace = true }
 parking_lot = { workspace = true }
 gltf = { workspace = true }
 bevy_ecs = { workspace = true }
-egui = { workspace = true }
-egui-ash-renderer = { workspace = true }
-egui-winit = { workspace = true }
 bytemuck = { workspace = true }
 tracy-client = { workspace = true }
-tracing-tracy = { workspace = true }
 
 [build-dependencies]
 anyhow = { workspace = true }
 fs_extra = { workspace = true }
-glob = { workspace = true }
 shaderc = { workspace = true }

@@ -143,6 +143,7 @@ pub fn spawn_world(mut commands: Commands, assets: Res<Assets>) -> Result<()> {
     }
     */
 
+    /*
     commands.spawn((
         DirectionalLight {
             color: Vec3::new(1.0, 1.0, 1.0),
@@ -155,6 +156,7 @@ pub fn spawn_world(mut commands: Commands, assets: Res<Assets>) -> Result<()> {
             0.0,
         )),
     ));
+    */
 
     commands.spawn((
         Camera {

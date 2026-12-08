@@ -35,7 +35,9 @@ use crate::{
     gpu::context::RenderingContext,
     input::InputManager,
     renderer::{
-        ExtractedFrame, RenderFrame, Renderer, camera::RenderCamera,
+        ExtractedFrame, RenderFrame, Renderer,
+        camera::RenderCamera,
+        extension::{ExtensionFactory, RenderExtension, RenderInit},
         shadow_renderer::ShadowSettings,
     },
     resources::Resources,
@@ -50,6 +52,8 @@ pub struct App {
     pub(crate) world: World,
     startup: Schedule,
     update: Schedule,
+    pub(crate) ext_factories: Vec<ExtensionFactory>,
+    pub(crate) extensions: Vec<Box<dyn RenderExtension>>,
 }
 
 impl App {
@@ -58,6 +62,8 @@ impl App {
             world: World::new(),
             startup: Schedule::default(),
             update: Schedule::default(),
+            ext_factories: Vec::new(),
+            extensions: Vec::new(),
         }
     }
 
@@ -65,17 +71,32 @@ impl App {
         self.startup.add_systems(s);
         self
     }
+
     pub fn add_systems<M>(&mut self, s: impl IntoScheduleConfigs<ScheduleSystem, M>) -> &mut Self {
         self.update.add_systems(s);
         self
     }
+
+    pub fn add_render_extension<E, F>(&mut self, f: F) -> &mut Self
+    where
+        E: RenderExtension,
+        F: FnOnce(&RenderInit) -> Result<E> + 'static,
+    {
+        self.ext_factories.push(Box::new(move |i| {
+            Ok(Box::new(f(i)?) as Box<dyn RenderExtension>)
+        }));
+        self
+    }
+
     pub fn insert_resource<R: Resource>(&mut self, r: R) -> &mut Self {
         self.world.insert_resource(r);
         self
     }
+
     pub(crate) fn run_startup(&mut self) {
         self.startup.run(&mut self.world);
     }
+
     pub(crate) fn tick(&mut self) {
         self.update.run(&mut self.world);
     }
@@ -306,6 +327,20 @@ impl Engine {
         app.insert_resource(RendererState {
             renderer: renderer.clone(),
         });
+        let init = {
+            let r_ = &renderer.lock();
+            RenderInit {
+                context: &context,
+                window: &window,
+                resources: &resources,
+                swapchain_format: r_.swapchain.format,
+                resolve_format: r_.targets.resolve.image_format,
+            }
+        };
+        for f in std::mem::take(&mut app.ext_factories) {
+            app.extensions.push(f(&init)?);
+        }
+
         let tracy_client = tracy_client::Client::start();
 
         Ok(Self {
@@ -327,43 +362,19 @@ impl Engine {
         device_id: winit::event::DeviceId,
         event: winit::event::DeviceEvent,
     ) -> Result<()> {
-        let renderer = self.renderer.lock();
+        let consumed = self
+            .app
+            .extensions
+            .iter_mut()
+            .fold(false, |c, e| e.on_device_event(&self.window, &event) | c);
+        if consumed {
+            return Ok(());
+        }
         match event {
-            DeviceEvent::MouseMotion { delta } if !renderer.egui_renderer.wants_pointer() => {
-                if self.hide_cursor {
-                    let mut look = self.input_manager.mouse_look_delta.write();
-                    look.0 += delta.0 as f32;
-                    look.1 += delta.1 as f32;
-                }
-            }
-            DeviceEvent::Key(event) if !renderer.egui_renderer.wants_keyboard() => {
-                match event.physical_key {
-                    PhysicalKey::Code(code) => match event.state {
-                        ElementState::Pressed => {
-                            if code == KeyCode::KeyE {
-                                if self.hide_cursor {
-                                    self.window.set_cursor_visible(true);
-                                    self.window
-                                        .set_cursor_grab(winit::window::CursorGrabMode::None)?;
-                                    self.hide_cursor = false;
-                                } else {
-                                    self.window.set_cursor_visible(false);
-                                    self.window
-                                        .set_cursor_grab(winit::window::CursorGrabMode::Locked)?;
-                                    self.hide_cursor = true;
-                                }
-                            }
-
-                            if self.hide_cursor {
-                                self.input_manager.pressed_keys.write().insert(code);
-                            }
-                        }
-                        ElementState::Released => {
-                            self.input_manager.pressed_keys.write().remove(&code);
-                        }
-                    },
-                    _ => {}
-                }
+            DeviceEvent::MouseMotion { delta } => {
+                let mut look = self.input_manager.mouse_look_delta.write();
+                look.0 += delta.0 as f32;
+                look.1 += delta.1 as f32;
             }
             _ => {}
         }
@@ -376,9 +387,13 @@ impl Engine {
         window_id: winit::window::WindowId,
         event: winit::event::WindowEvent,
     ) -> Result<()> {
-        {
-            let renderer = &mut self.renderer.lock();
-            let consumed = renderer.egui_renderer.on_window_event(&event);
+        let consumed = self
+            .app
+            .extensions
+            .iter_mut()
+            .fold(false, |c, e| e.on_window_event(&self.window, &event) | c);
+        if consumed {
+            return Ok(());
         }
         match event {
             WindowEvent::CloseRequested => {
@@ -401,22 +416,26 @@ impl Engine {
                 let delta_time = now.duration_since(self.last_frame).as_secs_f32();
                 self.last_frame = now;
                 self.app.world.resource_mut::<Time>().dt = delta_time;
-                let render_frame = &mut self.app.world.resource_mut::<ExtractedFrame>().0;
-                {
-                    let renderer = &mut self.renderer.lock();
-                    render_frame.toon_ubo = renderer.egui_renderer.toon_params.clone();
-                }
                 {
                     let _s = tracy_client::span!("App tick");
                     self.app.tick();
                 }
-                {
-                    let _s = tracy_client::span!("Render");
-                    let renderer = &mut self.renderer.lock();
-                    renderer
-                        .render(&self.app.world.resource::<ExtractedFrame>().0, delta_time)
-                        .unwrap();
+                let _s = tracy_client::span!("Render");
+                let renderer = &mut *self.renderer.lock();
+
+                let App {
+                    world, extensions, ..
+                } = &mut self.app;
+
+                for e in extensions.iter_mut() {
+                    e.prepare(world, renderer);
                 }
+
+                let mut exts: Vec<&mut dyn RenderExtension> =
+                    extensions.iter_mut().map(|e| &mut **e).collect();
+                renderer
+                    .render(&world.resource::<ExtractedFrame>().0, &mut exts)
+                    .unwrap();
             }
             WindowEvent::KeyboardInput {
                 device_id,
@@ -427,7 +446,14 @@ impl Engine {
                         ..
                     },
                 is_synthetic,
-            } => {}
+            } => match key_state {
+                ElementState::Pressed => {
+                    self.input_manager.pressed_keys.write().insert(code);
+                }
+                ElementState::Released => {
+                    self.input_manager.pressed_keys.write().remove(&code);
+                }
+            },
             WindowEvent::Touch(touch) => {
                 let width = self.window.inner_size().width as f64;
                 self.input_manager

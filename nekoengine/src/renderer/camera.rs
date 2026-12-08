@@ -28,7 +28,6 @@ pub struct CameraController {
     pub roll: f32,
 }
 
-#[derive(Default)]
 pub struct RenderCamera {
     pub position: glam::Vec3,
     pub front: glam::Vec3,
@@ -44,6 +43,27 @@ pub struct RenderCamera {
     pub near: f32,
     pub far: f32,
     pub aspect: f32,
+}
+
+impl Default for RenderCamera {
+    fn default() -> Self {
+        Self::new(
+            glam::Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            glam::Vec3 {
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+            },
+            0.0,
+            0.0,
+            0.0,
+            800.0 / 600.0,
+        )
+    }
 }
 
 const SENSIVITY: f32 = 0.1;

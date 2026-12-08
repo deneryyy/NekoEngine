@@ -45,7 +45,7 @@ pub struct Resources {
     pub models: Pool<Model>,
     pub bindless: BindlessTextures,
     geometry_pool: GeometryPool,
-    uploader: Uploader,
+    pub uploader: Uploader,
     context: Arc<RenderingContext>,
 }
 

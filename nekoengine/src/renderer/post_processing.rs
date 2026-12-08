@@ -3,7 +3,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
-// 
+//
 //     http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
@@ -23,7 +23,9 @@ use crate::{
         descriptor::{
             DescriptorAllocator, DescriptorLayoutBuilder, DescriptorWriter, PoolSizeRatio,
         },
-    }, renderer::{Frame, SceneTargets, swapchain::Swapchain}, resources,
+    },
+    renderer::{Frame, SceneTargets},
+    resources,
 };
 
 pub struct PostProcessing {
@@ -42,14 +44,29 @@ struct ShaderConstants {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct PostProcessParams {
     pub exposure: f32,
     pub agx_power: f32,
     pub agx_sat: f32,
-    pub mode: u32,       // 0 = Khronos Neutral, 1 = AgX
+    pub mode: u32, // 0 = Khronos Neutral, 1 = AgX
     pub float_precision_error_n: f32,
     pub mod_depth: f32,
     pub mix_mod: f32,
+}
+
+impl Default for PostProcessParams {
+    fn default() -> Self {
+        Self {
+            exposure: 1.0,
+            agx_power: 1.35,
+            agx_sat: 1.4,
+            mode: 1,
+            float_precision_error_n: 1.78e9,
+            mod_depth: 1.0,
+            mix_mod: 1.0,
+        }
+    }
 }
 
 impl PostProcessing {
@@ -238,12 +255,7 @@ impl PostProcessing {
             );
 
             device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, self.pipeline);
-            device.cmd_dispatch(
-                cb,
-                extent.width.div_ceil(8),
-                extent.height.div_ceil(8),
-                1,
-            );
+            device.cmd_dispatch(cb, extent.width.div_ceil(8), extent.height.div_ceil(8), 1);
         }
     }
 }

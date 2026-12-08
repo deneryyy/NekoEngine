@@ -25,8 +25,8 @@ use tracing::info;
 pub struct Uploader {
     recording: bool,
     fence: vk::Fence,
-    cmd: vk::CommandBuffer,
-    command_pool: vk::CommandPool,
+    pub cmd: vk::CommandBuffer,
+    pub command_pool: vk::CommandPool,
     ring: RingStagingBuffer,
     context: Arc<RenderingContext>,
 }

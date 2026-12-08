@@ -39,14 +39,14 @@ use crate::{
         animation_data::{MAX_JOINTS, SkinDescriptors},
         camera::{Camera, RenderCamera},
         character_renderer::CharacterRenderer,
-        egui_renderer::EguiRenderer,
+        extension::RenderExtension,
         lighting::{
             CLUSTER_COUNT, CLUSTER_GRID, ClusterCuller, DirectionalLight, GpuDirectional, GpuLight,
             LightingParamsUniformBufferObject, MAX_LIGHTS, MAX_LIGHTS_PER_CLUSTER, PointLight,
             SpotLight,
         },
         post_processing::{PostProcessParams, PostProcessing},
-        render_graph::{ImageAccess, ImportState, RenderGraph},
+        render_graph::{GraphResources, ImageAccess, ImportState, RenderGraph},
         shadow_renderer::{
             CASCADE_COUNT, CASCADE_RES, GpuShadowView, MAX_SHADOW_VIEWS, MAX_SPOT_SHADOWS,
             SPOT_RES, Shadow, ShadowRenderer, ShadowSettings, ShadowView, spot_fov,
@@ -60,7 +60,7 @@ use ash::vk::{self, CommandBufferUsageFlags};
 pub mod animation_data;
 pub mod camera;
 pub mod character_renderer;
-pub mod egui_renderer;
+pub mod extension;
 pub mod lighting;
 pub mod post_processing;
 pub mod render_graph;
@@ -88,6 +88,7 @@ pub struct ExtractedFrame(pub RenderFrame);
 #[derive(Default)]
 pub struct RenderFrame {
     pub camera: RenderCamera,
+    pub post_process_ubo: PostProcessParams,
     pub toon_ubo: ToonParams,
     pub instances: Vec<RenderInstance>,
     pub joint_matrices: Vec<Mat4>,
@@ -130,10 +131,9 @@ struct GlobalUniformBufferObject {
 }
 
 #[repr(C)]
-#[derive(Default, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct ToonParams {
-    pub shadow_tint: glam::Vec4,
-    pub light_color: glam::Vec4,
+    pub shadow_tint: glam::Vec4, // rgb - shadow tint, a - ambient light intensity
     pub step_threshold: f32,
     pub step_softness: f32,
     pub rim_power: f32,
@@ -144,6 +144,24 @@ pub struct ToonParams {
     pub shininess: f32,
     pub spec_strength: f32,
     pub _pad: f32,
+}
+
+impl Default for ToonParams {
+    fn default() -> Self {
+        Self {
+            shadow_tint: glam::Vec4::from_array([0.6, 0.55, 0.8, 0.1]),
+            step_threshold: 0.5,
+            step_softness: 0.03,
+            rim_power: 4.0,
+            rim_strength: 0.4,
+            rim_edge_0: 0.6,
+            rim_edge_1: 0.8,
+            spec_threshold: 0.5,
+            shininess: 32.0,
+            spec_strength: 0.3,
+            _pad: 0.0,
+        }
+    }
 }
 
 struct SpotCand {
@@ -263,6 +281,7 @@ impl SceneTargets {
             vk::Format::R16G16B16A16_UNORM,
             vk::ImageUsageFlags::TRANSFER_SRC
                 | vk::ImageUsageFlags::TRANSFER_DST
+                | vk::ImageUsageFlags::SAMPLED
                 | vk::ImageUsageFlags::STORAGE
                 | vk::ImageUsageFlags::COLOR_ATTACHMENT,
             vk::ImageAspectFlags::COLOR,
@@ -276,7 +295,6 @@ pub struct Renderer {
     post_process: PostProcessing,
     cluster_culler: ClusterCuller,
     shadow_renderer: ShadowRenderer,
-    pub egui_renderer: EguiRenderer,
     character_renderer: CharacterRenderer,
     shadow_sampler: vk::Sampler,
     gpu_profiler: GpuProfiler,
@@ -290,7 +308,7 @@ pub struct Renderer {
     frame_number: usize,
     frames: Vec<Frame>,
     requested_extent: vk::Extent2D,
-    targets: SceneTargets,
+    pub targets: SceneTargets,
     pub swapchain: Swapchain,
     resources: Arc<Mutex<Resources>>,
     context: Arc<RenderingContext>,
@@ -634,8 +652,6 @@ impl Renderer {
             }
 
             let targets = SceneTargets::new(context.clone(), swapchain.extent)?;
-            let egui_renderer =
-                EguiRenderer::new(window.clone(), context.clone(), &targets.resolve)?;
 
             let (texture_set, texture_set_layout) = {
                 let res = resources.lock();
@@ -690,7 +706,6 @@ impl Renderer {
                 post_process,
                 cluster_culler,
                 shadow_renderer,
-                egui_renderer,
                 character_renderer: CharacterRenderer::new(
                     context.clone(),
                     resources.clone(),
@@ -728,6 +743,10 @@ impl Renderer {
 
     pub fn set_scene_extent(&mut self, extent: vk::Extent2D) {
         self.requested_extent = extent;
+    }
+
+    pub fn scene_generation(&self) -> u32 {
+        self.targets.generation
     }
 
     pub fn extract_instances(
@@ -777,7 +796,6 @@ impl Renderer {
 
     pub fn extract_camera(
         q: Query<(&Camera, &Transform)>,
-        window_size: Res<WindowSize>,
         renderer_state: Res<RendererState>,
         mut out: ResMut<ExtractedFrame>,
     ) {
@@ -946,7 +964,6 @@ impl Renderer {
         render_frame: &RenderFrame,
         scene_targets: &SceneTargets,
         frame: &Frame,
-        egui: &EguiRenderer,
     ) {
         let _s = tracy_client::span!("upload_uniform_buffer");
         unsafe {
@@ -1007,15 +1024,6 @@ impl Renderer {
                 .unwrap()
                 .as_ptr();
             std::ptr::copy_nonoverlapping(&lighting_ubo, lighting_ubo_ptr.cast(), 1);
-            let post_process_ubo = PostProcessParams {
-                exposure: egui.tonemap_exposure,
-                agx_power: egui.agx_power,
-                agx_sat: egui.agx_sat,
-                mode: egui.tonemap_mode,
-                float_precision_error_n: 1.78e9,
-                mod_depth: egui.mod_depth,
-                mix_mod: egui.mix_mod,
-            };
             let post_process_ubo_ptr = frame
                 .post_process_uniform_buffer
                 .allocation
@@ -1023,7 +1031,11 @@ impl Renderer {
                 .unwrap()
                 .as_ptr();
 
-            std::ptr::copy_nonoverlapping(&post_process_ubo, post_process_ubo_ptr.cast(), 1);
+            std::ptr::copy_nonoverlapping(
+                &render_frame.post_process_ubo,
+                post_process_ubo_ptr.cast(),
+                1,
+            );
         }
     }
 
@@ -1084,7 +1096,11 @@ impl Renderer {
         }
     }
 
-    pub fn render(&mut self, render_frame: &RenderFrame, dt: f32) -> Result<()> {
+    pub fn render(
+        &mut self,
+        render_frame: &RenderFrame,
+        exts: &mut [&mut dyn RenderExtension],
+    ) -> Result<()> {
         unsafe {
             let frame_index = self.frame_number % FRAME_OVERLAP;
             let frame = &self.frames[frame_index];
@@ -1152,36 +1168,41 @@ impl Renderer {
             self.gpu_profiler
                 .begin_frame(&self.context.device, frame.command_buffer, frame_index);
 
-            Self::upload_uniform_buffers(&render_frame, &self.targets, frame, &self.egui_renderer);
+            Self::upload_uniform_buffers(&render_frame, &self.targets, frame);
 
             let mut graph = RenderGraph::new();
             let dir_shadow_map = graph.import_image(
                 self.shadow_renderer.dir_shadow_map.image,
                 self.shadow_renderer.dir_shadow_map.image_view,
+                self.shadow_renderer.dir_shadow_map.extent,
                 vk::ImageAspectFlags::DEPTH,
                 ImportState::previous_frame(),
             );
             let spot_shadow_map = graph.import_image(
                 self.shadow_renderer.spot_shadow_map.image,
                 self.shadow_renderer.spot_shadow_map.image_view,
+                self.shadow_renderer.spot_shadow_map.extent,
                 vk::ImageAspectFlags::DEPTH,
                 ImportState::previous_frame(),
             );
             let msaa_color = graph.import_image(
                 self.targets.msaa_color.image,
                 self.targets.msaa_color.image_view,
+                self.targets.msaa_color.extent,
                 vk::ImageAspectFlags::COLOR,
                 ImportState::previous_frame(),
             );
             let depth = graph.import_image(
                 self.targets.depth.image,
                 self.targets.depth.image_view,
+                self.targets.depth.extent,
                 vk::ImageAspectFlags::DEPTH,
                 ImportState::previous_frame(),
             );
             let resolve = graph.import_image(
                 self.targets.resolve.image,
                 self.targets.resolve.image_view,
+                self.targets.resolve.extent,
                 vk::ImageAspectFlags::COLOR,
                 ImportState::previous_frame(),
             );
@@ -1189,6 +1210,11 @@ impl Renderer {
             let backbuffer = graph.import_image(
                 self.swapchain.images[image_index as usize],
                 self.swapchain.image_views[image_index as usize],
+                vk::Extent3D {
+                    width: self.swapchain.extent.width,
+                    height: self.swapchain.extent.height,
+                    depth: 1,
+                },
                 vk::ImageAspectFlags::COLOR,
                 ImportState::acquired(wait_stage),
             );
@@ -1198,7 +1224,6 @@ impl Renderer {
                 cluster_culler,
                 character_renderer,
                 post_process,
-                egui_renderer,
                 ..
             } = self;
 
@@ -1256,40 +1281,40 @@ impl Renderer {
                 }
             );
 
-            add_pass!(
-                graph,
-                "egui",
-                |b| b.use_image(resolve, ImageAccess::ColorAttachmentWrite),
-                |ctx| {
-                    egui_renderer
-                        .record_commands(
-                            ctx.images[0].view,
-                            ctx.cmd,
-                            ctx.cmd_pool,
-                            self.targets.extent,
-                            self.context.queues[self.context.queue_families.graphics as usize],
-                        )
-                        .expect("Couldn't record egui renderer commands!");
-                }
-            );
+            let res = GraphResources {
+                scene_color: resolve,
+                scene_color_view: self.targets.resolve.image_view,
+                depth: depth,
+                backbuffer: backbuffer,
+                scene_extent: self.targets.extent,
+                swapchain_extent: self.swapchain.extent,
+                frame_index,
+                scene_generation: self.targets.generation,
+            };
 
-            add_pass!(
-                graph,
-                "blit_to_swapchain",
-                |b| {
-                    b.use_image(resolve, ImageAccess::TransferSrc);
-                    b.use_image(backbuffer, ImageAccess::TransferDst);
-                },
-                |ctx| {
-                    self.context.copy_image_to_image(
-                        frame.command_buffer,
-                        ctx.images[0].image,
-                        ctx.images[1].image,
-                        self.targets.extent,
-                        self.swapchain.extent,
-                    );
-                }
-            );
+            for e in exts.iter_mut() {
+                e.build_passes(&mut graph, &res);
+            }
+
+            if !graph.is_written(res.backbuffer) {
+                add_pass!(
+                    graph,
+                    "blit_to_swapchain",
+                    |b| {
+                        b.use_image(resolve, ImageAccess::TransferSrc);
+                        b.use_image(backbuffer, ImageAccess::TransferDst);
+                    },
+                    |ctx| {
+                        self.context.copy_image_to_image(
+                            frame.command_buffer,
+                            ctx.images[0].image,
+                            ctx.images[1].image,
+                            self.targets.extent,
+                            self.swapchain.extent,
+                        );
+                    }
+                );
+            }
 
             add_pass!(
                 graph,
